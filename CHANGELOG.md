@@ -3,7 +3,7 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.5.39] - 2026-12-13
 
 ### Fixed — Windows shield panel CPU was a hard-coded 0
 
@@ -14,6 +14,13 @@ built-in `process.cpuUsage()` (user+system µs) between polls: synchronous, zero
 host-process semantics as the other platforms. The first sample still reads `0` by design (a diff
 needs two points). `childCount`/`fdCount`/disk-I/O remain `—` on Windows (no low-cost data source),
 exactly as the platform matrix says.
+
+### Fixed — panel writes work in the DSH desktop app (`dsh-app://`)
+
+The desktop app serves the shield page from a custom protocol whose `fetch` carries no `Origin`, so
+every write (dismiss/restore, guard toggle, tier switch) returned 403 while GET polling kept
+working. All three panel writes now send an `x-vet-panel: 1` marker; the server accepts an
+Origin-less write only with that marker, and SECURITY.md records why the marker is not a credential.
 
 ## [0.5.38] - 2026-12-13
 
