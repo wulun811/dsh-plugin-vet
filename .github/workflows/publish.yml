@@ -1,0 +1,97 @@
+name: Publish (npm staged)
+
+# 发布路径（2026-12-13 起）：
+#   main 门禁全绿 → 打 tag v<version> → 本工作流重建并复跑门禁 → `npm stage publish`
+#   把版本放进 npm 暂存队列 → 维护者在 npmjs.com 完成 2FA 批准后才对外可见。
+#
+# 三条约束：
+# 1. 只做 stage publish，绝不直接 npm publish；批准前任何人都装不到该版本。
+# 2. tag 必须等于 package.json 的 v<version>；当前版本的 pin 必须在 tag 前提交
+#    （check:self 会在 tag 门禁里拦下未钉扎/字节不符的树）。
+# 3. NPM_TOKEN 由仓库 secret 提供（granular token，需具备 publish 权限）；staged
+#    publish 本身不需要 2FA，2FA 后置到批准环节。
+#
+# --ignore-scripts 的原因：prepublishOnly 里含 check-pack-acceptance，它需要一台装有
+# 真实 DSH 宿主的机器（全新 profile 装包 → 启动 → 点面板）。GitHub runner 上没有 DSH，
+# 这一步在发布前于开发机执行；其余门禁（typecheck/build/全量测试/自扫/变异/打包完整性/
+# 打包冒烟）在本工作流里全部重跑。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # provenance 签名
+
+concurrency:
+  group: publish-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: npm
+
+      # staged publishing 要求 npm >= 11.15.0（Node 22 自带 npm 10）
+      - name: npm >= 11.15
+        run: npm install -g npm@^11.15.0
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Tag must match package version
+        run: |
+          V=$(node -p "require('./package.json').version")
+          if [ "v$V" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error title=tag-version-mismatch::tag ${GITHUB_REF_NAME} != v$V"
+            exit 1
+          fi
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Tests (shadow strict)
+        run: npx vitest run
+        env:
+          VET_DOMAIN_SHADOW_STRICT: '1'
+
+      - name: Release gates
+        run: |
+          npm run check:self
+          npm run check:mutants
+          node scripts/check-pack-integrity.mjs
+          npm run check:pack-smoke
+
+      - name: Verify tarball contents
+        run: npm pack --dry-run
+
+      - name: Stage on npm (maintainer approves with 2FA)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error title=npm-token-missing::NPM_TOKEN secret 为空或未配置"
+            exit 1
+          fi
+          npm stage publish --provenance --access public --ignore-scripts 2>&1 | tee /tmp/stage.log
+          {
+            echo "### npm 暂存发布已提交"
+            echo ""
+            echo "tag: \`${GITHUB_REF_NAME}\`"
+            echo ""
+            echo "在 npmjs.com 完成 2FA 批准；或本地执行 \`npm stage list\` → \`npm stage approve <id>\`。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -Ei "stage|approve|id" /tmp/stage.log | tail -20 >> "$GITHUB_STEP_SUMMARY" || true

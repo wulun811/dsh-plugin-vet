@@ -35,6 +35,21 @@ jobs:
       - name: Build
         run: npm run build
 
+      # 发布诊断（2026-12-13）：ubuntu 上的自钉扎哈希，以 notice 注解公开（无需登录日志）。
+      # tag 上的 check:self 在 ubuntu 跑，需要本平台的 pin；发布前把这里输出的值补进
+      # vet-self-pins.json（该文件不进扫描集，补 pin 不改变哈希）。
+      - name: Linux release pin (diagnostic)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          node --input-type=module -e '
+            import { hashScanFiles } from "./lib/report/self-pin.js"
+            import { listShippedFiles } from "./lib/report/self-scope.js"
+            import { readFileSync } from "node:fs"
+            const v = JSON.parse(readFileSync("package.json", "utf8")).version
+            const h = hashScanFiles(listShippedFiles(process.cwd()), process.cwd())
+            console.log(`::notice title=linux-pin v${v}::${h}`)
+          '
+
       - name: Tests (coverage thresholds enforced on linux)
         run: npx vitest run --coverage
         if: matrix.os == 'ubuntu-latest'
