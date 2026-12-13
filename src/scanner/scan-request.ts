@@ -50,6 +50,8 @@ export interface FileScanPolicy {
   rules?: Record<string, boolean>
   /** 官方目录成员且字节可信 → 产物降噪（改变 severity，进缓存键）。 */
   officialFamily?: boolean
+  /** 官方降噪范围（0.5.38）：'artifacts' = 只折产物文件（first-seen 档），'full'/省略 = 全包折档。 */
+  officialFoldScope?: 'full' | 'artifacts'
   /** 扫描基础：'git' 源码仓回扫（R12 入口缺失降 info）| 'npm' 发布物（默认）。 */
   scanBasis?: 'git' | 'npm'
   /**
@@ -100,6 +102,7 @@ export function buildFileScanRequest(root: string, policy: FileScanPolicy = {}):
     files,
     ...(policy.targetKind !== undefined ? { targetKind: policy.targetKind } : {}),
     ...(policy.officialFamily === true ? { officialFamily: true } : {}),
+    ...(policy.officialFamily === true && policy.officialFoldScope === 'artifacts' ? { officialFoldScope: 'artifacts' as const } : {}),
     ...(surface !== undefined ? { surface } : {}),
     ...(rules !== undefined ? { rules } : {}),
     osv: policy.osv === true,

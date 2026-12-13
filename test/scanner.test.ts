@@ -546,6 +546,19 @@ describe('round-5（实测评估）回归：R1 元素访问、R3 信号处理、
   })
 })
 
+describe('0.5.38：R7 evidence 脱敏（命中密钥不进 evidence 原文）', () => {
+  it('evidence 只留前缀+长度+sha256 短哈希，完整密钥不出现', () => {
+    const secret = 'sk-proj-abcdefghijklmnop123456'
+    const res = scan(codeRequest({ code: `const k = '${secret}'\n` }))
+    expect(res.ok).toBe(true)
+    const hit = res.report!.findings.find(f => f.rule === 'R7')
+    expect(hit).toBeDefined()
+    expect(hit!.evidence).not.toContain(secret)
+    expect(hit!.evidence).toContain('sha256:')
+    expect(hit!.evidence).toContain('len=')
+  })
+})
+
 describe('开源自检（dogfood）：vet 扫描自己的蜜罐源码不该 R7 自命中', () => {
   it('src/guard/honeypot.ts 无 hardcoded secrets（前缀常量化的诱饵）', () => {
     // 回归：诱饵值若把 sk- 或 AKIA 写进模板串，R7 会把拼接文本判成 high，

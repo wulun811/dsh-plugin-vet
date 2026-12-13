@@ -90,7 +90,11 @@ stdin/stdout are single-line JSON:
 // response
 { "ok": true, "report": { "engine", "sourceCount", "findings", "staticScore", "verdict", "capabilities" } }
 // capabilities (files mode, N1): { hosts[], fsPaths[], spawnCmds[], imports[], hasNetwork, hasExec, hasNativeBinary (0.3.8 C4) }
-// engine: 'static-v31' since 0.5.27（x-range `0.2.x` 与 `~>` 进入求值；OR 组里任一确证非法
+// engine: 'static-v37' since 0.5.38（officialFoldScope artifacts-only 档；cliFiles 按绝对路径
+// 匹配；tsx/jsx/mts/cts 入扫描面；坏 package.json 补 R12 high）；前序 v36（0.5.37：官方全包折档）、
+// v35（0.5.32：R3 解构线性化；R9 分支比较计预算）、v34（0.5.31：自报 bin 不得降级模块入口）、
+// v33（0.5.30：R11 promises 链、R12 exports 形态）、v32（0.5.29：R3 kill(pid,0) 存活探测降 info）、
+// v31（0.5.27，x-range `0.2.x` 与 `~>` 进入求值；OR 组里任一确证非法
 // 即整段不满足）；前序 v30（0.5.26，发布前自查：`^1.2` 的 caret 边界、engines.dsh 存在时
 // 不读 peer、非法范围形态补报）；前序 v29（0.5.25）：需求闸门支持部分版本范围 >=0.2 / <0.3；
 // 前序 v28（0.5.24，DSH 0.2.2 适配）：① R12 新增需求闸门——`engines.dsh` / dsh peer
@@ -170,7 +174,7 @@ otherwise → clean. **Heuristic confidence never upgrades the verdict** (R6 adv
   generic code and drop R9 dead loops to medium. package.json content is in the cache hash, so shape changes
   invalidate caches naturally.
 
-### 4.5b Artifact grading and official-family noise (0.3.13, static-v26)
+### 4.5b Artifact grading and official-family noise (0.3.13, static-v26；0.5.37 全包折档，0.5.38 first-seen 收窄为 artifacts 档)
 
 - **Why**: after a DSH family-wide version bump every official package is a first-seen *strict* scan
   (round-16 anti-spoof doctrine). Published build outputs are machine products — `lib/**` compiled by
@@ -182,8 +186,10 @@ otherwise → clean. **Heuristic confidence never upgrades the verdict** (R6 adv
   dir, so this is the unfolded/strict reading — the CLI face does not set `request.officialFamily`) →
   **4 of 288 non-clean**: 3 `suspicious` (`cordis`, `cordis-plugin-loader`, `schemastery` — every hit
   lands in authored `src/utils.ts` / `src/index.ts`) and 1 `critical` (`libreoffice-kit-wasm` —
-  `process.exit` in its authored root `build.mjs`, plus bundled `soffice.cjs` shapes). Authored source
-  never folds by design, which is exactly why those four survive. The 11 newly split packages the
+  `process.exit` in its authored root `build.mjs`, plus bundled `soffice.cjs` shapes). At that time authored
+  source never folded by design, which is exactly why those four survived (superseded for trusted official
+  packages in 0.5.37; since 0.5.38 first-seen again keeps authored source strict — see the Grading bullet).
+  The 11 newly split packages the
   0.3.16 seed added all scan clean, and the four are host-internal / toolchain packages rather than
   plugin entries — absent from the capabilities store, hence never auto-scanned — so the live shield
   stays green.
@@ -191,18 +197,27 @@ otherwise → clean. **Heuristic confidence never upgrades the verdict** (R6 adv
   **package-root-relative** build-output directory (`lib/dist/build/out/esm/cjs/umd`); minified/bundled
   content (one line ≥1000 chars or ≥3 lines over 500). ⚠ The relative anchor matters — an absolute path
   under the npm global prefix contains `lib/`, which would classify whole packages as build output.
-- **Grading**: findings in artifacts get a category prefix (`构建产物：`/`压缩产物：`/`类型声明：`). With
-  `request.officialFamily` the decisive tiers fold to `info` and are marked `（官方包降噪）`; third-party
-  packages keep full severity. The host sets the flag only for official-catalog members (seed ∪ registry
+- **Grading**: findings in artifacts get a category prefix (`构建产物：`/`压缩产物：`/`类型声明：`) — a
+  location note, for every package. With `request.officialFamily` the decisive tiers fold to `info` and are
+  marked `（官方包降噪）`; third-party packages keep full severity. **0.5.37**: the fold is independent of
+  the file kind, so authored source (`src/**`, `scripts/**`, root scripts, subprocess entries such as
+  `src/daemon-entry.ts`) folds like its compiled twin — a package that ships both used to get two verdicts
+  for one body of code (`dsh-exec-host` in DSH 0.3.0: `lib/daemon-entry.js` `info`, the same file in `src/`
+  `critical`), and "what can this code do" is the scanner's question, not "is this package official". The
+  host sets the flag only for official-catalog members (seed ∪ registry
   overlay) whose bytes are trusted — `first-seen`/`match` qualify (the DSH-upgrade case), and so does a
   `mismatch` whose current hash is listed in `acknowledged-package-hashes` (a local patch the user has
   declared: the diff is claimed, the files are still machine-derived from official source). An undeclared
   `mismatch` does not fold, because the machine-derived premise fails there. The two host paths differ in
   reach: auto-scan returns early for a declared patch (no scan at all — zero artifact noise), while the
-  `scan_plugin` tool face is an explicit audit request and still scans, folding only the artifact tiers.
-  Authored source (`src/**`, `scripts/**`, root scripts, `package.json`, `assets/**`) is never folded.
+  `scan_plugin` tool face is an explicit audit request and still scans, folding the decisive tiers.
   Official install hooks use the `R10` generic manifest semantics (info "capability surface") instead of
   the strict `high` that auto-scan produced while passing no `targetKind`.
+  **0.5.38**: `first-seen` requests carry `officialFoldScope='artifacts'` — only artifact-kind files fold;
+  authored source keeps strict tiers until a `match` (or registry verification) establishes the bytes, and
+  `suspected` records never fold. The auto-scan deny exemption is likewise narrowed to `match` (first-seen
+  is deny-gated on its strict verdict), and first-seen registry verification now also runs in deny mode
+  (async; it only sets the sticky suspected flag / trust anchor for later loads).
 - **Scan failures follow the same tier (0.3.14)**: `scan-fail` for the official family (catalog member +
   trusted bytes, the same `officialTrustedFamily` predicate) is recorded as `info` — official identity and
   integrity are the hash/registry layer's job, and a scanner timeout is a tool-side event that should not

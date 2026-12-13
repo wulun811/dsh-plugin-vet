@@ -3,6 +3,76 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [SemVer](https://semver.org/).
 
+## [0.5.38] - 2026-12-13
+
+### Fixed — full-audit hardening batch (engine static-v37)
+
+A comprehensive audit (security, logic, dead code, doc drift) produced nine verified findings; this release
+closes them. Headline: the 0.5.37 full-file official fold also reached **first-seen** packages, whose
+baseline is their own hash — a forged `@deepseek-ai/*` name could scan `clean` on first sight and pass deny
+mode. First-seen now folds artifacts only (`officialFoldScope='artifacts'`); authored source stays strict
+until a `match` or registry verification establishes the bytes, `suspected` records never fold (the
+`scan_plugin` face also gains the suspected check its auto-scan twin already had), deny exemption is
+`match`-only, and first-seen registry verification now runs in deny mode too.
+
+Also fixed: oversized/unreadable files no longer produce a clean verdict in deny/gate decisions (R8
+coverage gaps fail closed); `cliFiles` matches by package-root absolute path, so a decoy `bin` with a
+shared basename cannot downgrade a real payload (and entry-reachable files leave the CLI set); `.tsx`/`.jsx`/
+`.mts`/`.cts` enter the scan surface instead of vanishing silently; an unreadable manifest takes the strict
+`plugin` lane instead of `generic`, and unparseable `package.json` earns an R12 `high`; scan-cache writes
+are `wx`+rename with directory ownership checks and reports must now be verdict/score-consistent to be
+served; `new net.Socket().connect()`/`.end(chunk)` are observed (connect-only exfiltration was silent) and
+an unready first write no longer burns the one-shot alarm; same-version capability mutations are detected
+by digest and no longer overwrite the diff baseline (store saves merge across processes and failures are
+audible); R7 evidence masks matched secrets; R17 `!!js` caps no longer truncate the judged text (overflow
+past 512 expressions is an explicit finding); OSV responses are size-capped. Dead exports removed, stale
+engine-version references in docs/site/comments corrected, and the two protocol copies gain a field-parity
+test. Engine `static-v37`.
+
+## [0.5.37] - 2026-12-13
+
+### Changed — an official package's decisive findings fold whatever file they sit in
+
+The official-family fold (`request.officialFamily`) only reached build output, so one body of code got two
+verdicts depending on which copy a package shipped. DSH 0.3.0's `dsh-exec-host` is the clean example: its
+daemon entry ends with `process.exit`, so `lib/daemon-entry.js` folded to `info` while the same source under
+`src/daemon-entry.ts` stayed `critical` — an official package red-flagged for its own published layout. The
+same shape hit `dsh-exec-host-ssh` (`process.getBuiltinModule`) and `libreoffice-kit-linux-x64-glibc`.
+
+The fold is now independent of file kind: for an official catalog member whose bytes are trusted, every
+`critical`/`high` finding becomes `info` (marked `（官方包降噪）`), and the artifact prefixes turn into a
+location note — `lib/` files keep `构建产物`, everything else says `官方包`. The scanner answers "what can
+this code do"; whether a package is official belongs to the hash/registry layer, and the two must not
+contradict each other inside one package. Third-party packages keep full severity, and an undeclared byte
+mismatch still scans strictly. Engine `static-v36`.
+
+Verified: the three packages above now scan `clean` as official family, and the full suite (1772 tests, one
+Windows-only skip) still passes.
+
+## [0.5.36] - 2026-12-13
+
+### Changed — adapted to DSH 0.3.0-rc.1
+
+DSH 0.3.0-rc.1 refuses a bundle whose declared DSH requirements reject the running version, and vet declared
+nothing above `0.2.2-rc.1`. The whole bundle came back as `incompatible-version` and none of it loaded — no
+guard, no tools, no shield. `dshCompat.tested` and the three DSH peer ranges now include `^0.3.0-rc.1`,
+`devDependencies` moved to the same family (cordis 4.1.0 → 4.2.0), and `@deepseek-ai/dsh-invariants` left
+`peerDependencies`: 0.3.0 no longer ships it (registry latest is 0.2.0-rc.2), vet only mirrors the type locally
+and imports nothing from it, and keeping the range made every 0.3.x install report an unmet peer.
+
+No source change was needed. `tools/execute` still fires — its `exec` parameter is now typed
+`ToolDispatchExecution`, the same execution with a replaceable signal, and vet reads only `exec.name`. The
+`conversation.session.header.actions` slot is still a session-scoped list whose owner props carry `t`, which
+is all the shield reads; `webServer.register({ kind: 'prefix', path, handler })` is unchanged.
+
+The official catalog seed was regenerated from the 0.3.0-rc.1 family: 395 → 452 names (+57, none removed).
+The splits that would otherwise be yellow-flagged as impostors are the exec-host family, `session-store` /
+`session-data`, `tool-registry-native` / `tool-registry-ptc`, `tool-document`, `timeline`,
+`read-aloud` / `text-to-speech`, `device-hub` and `upstream-skills`.
+
+Verified on 0.3.0-rc.1 (Node 24.24.0): typecheck, 1771 tests with 1 skip (the Windows-only r18 case), and the
+self-scan gate on the 0.5.36 pin.
+
 ## [0.5.35] - 2026-11-20
 
 ### Changed — the "whole-package exfiltration" red now needs a real amount

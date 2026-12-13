@@ -12,7 +12,6 @@
 import { randomBytes, createHash } from 'node:crypto'
 
 /** 金丝雀串形态：40 位 hex（160 位熵；0-9a-f，天然不含任何关键词）。 */
-export const CANARY_HEX_LEN = 40
 export const CANARY_RE = /^[0-9a-f]{40}$/
 
 /** 生成一枚唯一高熵金丝雀（纯 hex，无关键词前缀）。 */

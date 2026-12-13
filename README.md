@@ -297,7 +297,7 @@ means "parts I cannot explain about myself", and the release gate blocks on the 
 | `controlLocalOnly` | `false` | Control-plane writes (`/vet/profile`, `/vet/runtime-guard`, `/vet/dismiss`, `/vet/restore`) get the 0.5.12 behaviour by default: same-origin check only. Setting it to `true` adds a second condition — the TCP peer must be local (loopback ∪ this host's own interface addresses). The peer address is filled in by the kernel, while `Origin`/`Host` can be typed by any client, so it is the only half that cannot be forged. The cost is real: with it on, the panel no longer works from another machine, which is why it is off by default (0.5.13 turned it on, and the first user hit exactly that) |
 | `requireAudit` | `false` | Audit gate (opt-in, **third-party only** — official `@deepseek-ai/*` packages are governed by content-hash baseline + static scan instead, round-17): when enabled, loading a third-party plugin checks `~/.dsh/vet/audits/` for a health record — `report` mode logs a yellow `audit-required` alarm, `deny` mode blocks. Records are written to disk by hand by the agent following the `vet-audit-protocol` skill. Independent of `autoScan` since **0.5.19** (see the `autoScan` row). Since **0.5.20** a record can also pin the rule set it was written under (`rule_set_version:` + `scan_verdict:`); when that engine is older than the one this build ships, the record is only invalidated if the current rule set judges the package **worse** — a rule-set change alone is not evidence about a plugin |
 | `rules` | `{}` (all on) | Per-rule switches, e.g. `{"R17": false}`. Wired to the scanner since **0.5.15** — before that the key was inert: it existed in config, the panel marked it `active`, and nothing ever wrote it into a scan request, so every `false` you set did nothing. Now it reaches all three entry points (tool / pre-load / tool-execute). Note R5 is code-scenario only by design — it fires on tool-executed code strings, not on file scans; enabling `{"R5": true}` for a file scan produces a false-positive machine (99 hits on vet's own sources, all of them ordinary `ctx` parameter access) |
-| `scanSurface` | all on | Static scan-surface switches (0.2.6, engine static-v14+, current static-v26): `configFiles` (cordis.yml/patch !!js detection, R17), `instructionFiles` (instruction/skill injection observation, R18); disabling only affects the new surfaces, the legacy surface keeps scanning |
+| `scanSurface` | all on | Static scan-surface switches (0.2.6, engine static-v14+, current static-v37): `configFiles` (cordis.yml/patch !!js detection, R17), `instructionFiles` (instruction/skill injection observation, R18); disabling only affects the new surfaces, the legacy surface keeps scanning |
 | `domainProjection` | `active` (**changed from `shadow` in 0.5.18**) | Which path builds an alarm's *shape* (severity, merge key, `pluginHint`, source channel). `active` takes it from the registry + projector; `shadow` takes it from the legacy literal written at each detection site; `legacy` skips the projector entirely. **All three compare** — the comparison is what turns any divergence into a CI failure under `VET_DOMAIN_SHADOW_STRICT=1`, and since 0.5.18 it also runs on the `active` path (before that, switching the default would have silently disarmed CI). The panel reports this key as *partial*, not *active*: it genuinely takes effect, but the visible output does not change today because the projection is equivalent to the literals — the modes only diverge if some projection stops being equivalent. Switching the default was verified against a packed artifact booted twice (one mode each) with identical `/vet/status.json` rows. The self-check section on the audit page always shows the current mode next to the difference count — the cutover is otherwise unobservable because the modes agree today |
 | `observeLoopback` | `true` | Local-API loopback observation (0.2.6 default off; **0.3 default on** — loopback + control-plane path + third-party attribution, official attribution exempt, yellow dismissible): when on, plugin requests to 127.0.0.1 enter the N3 ledger, and hits on DSH control-plane paths (/api/, session.*, /plugins/) attributed to third-party plugins raise a yellow `loopback-control` observation (alarm-only, dismissible). Observation is not a fix — RPC auth is a dsh-side concern |
 | `telemetryDiff` | `true` | Telemetry config sensitization (0.2.6): periodically hashes telemetry exporter url/mode fields in profile config; cold start records only; host change → yellow (requires restart verification, G-3 shape). Hashes only — config content never enters alarms/archive |
@@ -584,19 +584,26 @@ and verdict are shown separately and never merged into a single total.
 
 **Artifact grading (0.3.13)**: files that are not authored source — `*.d.ts` declarations, files under a
 package-root-relative build-output directory (`lib/dist/build/out/esm/cjs/umd`), minified/bundled content —
-are labelled in the finding message (`构建产物：` / `压缩产物：` / `类型声明：`). For **official catalog
-members whose bytes are trusted** (first-seen/match — the DSH-upgrade case — or a `mismatch` whose hash is
-listed in `acknowledged-package-hashes`, i.e. a declared local patch) those findings' decisive tiers fold to
-`info` (marked `（官方包降噪）`), because official identity is established by the content-hash/registry layer
-and a family-wide version bump would otherwise turn machine-generated output into shield-wide noise; an
-**undeclared** `mismatch` keeps the strict scan (auto-scan goes further for declared patches: it skips
-scanning them entirely and records the "declared local patch" note as `info` — visible in the panel,
-excluded from `alarmCount`/the shield, while an explicit `scan_plugin` audit still scans and folds). **Same
-tier (0.3.14)**: an official-family `scan-fail` (scanner timeout/fault) is an `info` observation too — identity
-and integrity belong to the hash/registry layer, and a tool-side event must not level the shield (still visible
-and dismissible in the panel, `logger.error` unchanged); third-party failures stay yellow and deny mode still
-fail-closes on them. Third-party packages keep full severity and only gain the
-label; authored source (`src/**`, `scripts/**`, root-level scripts, `package.json`) is never folded.
+are labelled in the finding message (`构建产物：` / `压缩产物：` / `类型声明：`). The label is a location
+note for every package. **Official catalog members whose bytes are trusted** (first-seen/match — the
+DSH-upgrade case — or a `mismatch` whose hash is listed in `acknowledged-package-hashes`, i.e. a declared
+local patch) additionally fold their decisive tiers to `info` (marked `（官方包降噪）`). **0.5.37**: that
+fold no longer looks at the file kind — a shipped `src/*.ts` or a subprocess entry such as
+`src/daemon-entry.ts` folds exactly like its compiled twin, because official identity is established by the
+content-hash/registry layer and the scanner answers "what can this code do", not "is this package
+trustworthy". Shipping only sources next to their build output used to give one package two verdicts (the
+copied file `info`, the source `critical`); DSH 0.3.0's `dsh-exec-host` hit exactly that. **0.5.38**: first-seen
+gets only the artifacts-only fold (`officialFoldScope='artifacts'`) — its own hash is the baseline, circular
+evidence, so authored source stays strict until a `match` (or registry verification) establishes the bytes;
+a `suspected` record (registry-confirmed mismatch) never folds at all. This closes the forged-official-name
+first-seen window without changing the upgrade path (artifact noise still folds on first sight). An **undeclared**
+`mismatch` keeps the strict scan (auto-scan goes further for declared patches: it skips scanning them
+entirely and records the "declared local patch" note as `info` — visible in the panel, excluded from
+`alarmCount`/the shield, while an explicit `scan_plugin` audit still scans and folds). **Same tier
+(0.3.14)**: an official-family `scan-fail` (scanner timeout/fault) is an `info` observation too — identity
+and integrity belong to the hash/registry layer, and a tool-side event must not level the shield (still
+visible and dismissible in the panel, `logger.error` unchanged); third-party failures stay yellow and deny
+mode still fail-closes on them. Third-party packages keep full severity and only gain the location label.
 
 ## Capability boundary (honest list)
 

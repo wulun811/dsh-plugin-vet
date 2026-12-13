@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { createHash } from 'node:crypto'
 import type { Finding, RuleContext } from '../protocol.js'
 import { walk, lineOf } from '../ast.js'
 
@@ -38,6 +39,14 @@ function overlapsPlaceholder(start: number, end: number, spans: [number, number]
 /**
  * R7 hardcoded secrets. high/likely; placeholders excluded per-segment.
  */
+/** 0.5.38：命中密钥脱敏后进 evidence——旧实现把整行原文（含完整密钥）写进 findings，
+ * 经工具面回 LLM、落缓存与审计档案，等于把被扫仓库里的密钥复制扩散一遍。
+ * 只留前 4 位（形态识别）+ 长度 + sha256 短哈希（可对账、不可还原）。 */
+function maskSecret(matched: string): string {
+  const h = createHash('sha256').update(matched).digest('hex').slice(0, 8)
+  return `${matched.slice(0, 4)}…（len=${matched.length}，sha256:${h}）`
+}
+
 /** 对一段文本跑 KEY_PATTERNS（AST 字面量与 N2 解码语料共用判定逻辑）。 */
 function scanText(text: string, decoded = false): Finding[] {
   // round-16（SEC-7）：URL 内嵌 key 模式的 `[^\s'"]*` 链在超长无命中串上有二次型回溯面——
@@ -57,7 +66,7 @@ function scanText(text: string, decoded = false): Finding[] {
         severity: 'high',
         confidence: 'likely',
         message: decoded ? `硬编码密钥（经解码还原）：${p.desc}` : `硬编码密钥：${p.desc}`,
-        evidence: text.slice(0, 200),
+        evidence: maskSecret(m[0]),
       })
       break // 每个 pattern 每段只报一条
     }

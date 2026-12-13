@@ -87,7 +87,10 @@ function judgeGate(
   // （与 tool-execute/internal-plugin 的 M9 可判定性纪律一致），report 模式保持原样返回。
   // 0.5.11：`in` 会走原型链（`'constructor' in RANK` 为真且 `RANK['constructor']` 是个函数），
   // 协议漂移成这种名字时旧写法既「已知」又不拦——两步都错。改 `Object.hasOwn` 只认自有键。
-  const blocked = decideDenyBlock(mode, request.denyOn, report.verdict, isKnownVerdict(report.verdict))
+  // 0.5.38：扫描覆盖缺口（R8：文件过大/处理异常/预算跳过未审）按 verdict 不可信处理——
+  // verdict clean 只代表已扫部分干净，大文件 padding 即可确定性绕过 deny 门。
+  const coverageGap = (report.findings ?? []).some(f => f.rule === 'R8')
+  const blocked = decideDenyBlock(mode, request.denyOn, report.verdict, isKnownVerdict(report.verdict) && !coverageGap)
   // 0.5.11（施工图 S2-03）：决策对象并排挂上，`blocked` 仍由上面那个旧函数给出。
   // 两者的等价性由 `test/gate-decision.test.ts` 在 mode×denyOn×verdict 全组合上钉死。
   const decision = gateDecision({

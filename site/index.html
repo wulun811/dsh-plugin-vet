@@ -237,7 +237,7 @@ code{font-family:var(--mono)}
       <div class="card">
         <div class="icon">🔬</div>
         <h3 data-i18n="f1.t">Deterministic static scan</h3>
-        <p data-i18n="f1.d">R1–R20 rules over an AST (engine static-v27), verdicts produced only by the static layer — never spoofable by prompt injection. The scanner runs as an isolated subprocess: AST read-only, never eval'd.</p>
+        <p data-i18n="f1.d">R1–R20 rules over an AST (engine static-v37), verdicts produced only by the static layer — never spoofable by prompt injection. The scanner runs as an isolated subprocess: AST read-only, never eval'd.</p>
         <span class="tag g" data-i18n="f1.tag">verdict · critical / suspicious / clean</span>
       </div>
       <div class="card">
@@ -339,7 +339,7 @@ code{font-family:var(--mono)}
           <h3>🧠 <span data-i18n="arch.scanner">scanner-bin</span> <span class="chip" data-i18n="arch.isolated">isolated subprocess</span></h3>
           <div class="box"><b data-i18n="s1.t">Read stdin JSON</b><span data-i18n="s1.d">code / files / rules / targetKind / runtime.</span></div>
           <div class="box"><b>AST parse</b><span data-i18n="s2.d">TypeScript compiler API — read-only, never eval'd.</span></div>
-          <div class="box g"><b data-i18n="s3.t">Run rules R1–R20</b><span data-i18n="s3.d">engine static-v27 → score → staticScore → verdict → single-line stdout JSON.</span></div>
+          <div class="box g"><b data-i18n="s3.t">Run rules R1–R20</b><span data-i18n="s3.d">engine static-v37 → score → staticScore → verdict → single-line stdout JSON.</span></div>
           <div class="box"><b>⚡ Cache</b><span data-i18n="s4.d">content hash + engine version + rule set + targetKind/runtime.</span></div>
           <div class="box"><b>🧯 OSV</b><span data-i18n="s5.d">Exact-version known-vuln query; silent network downgrade.</span></div>
         </div>
@@ -460,7 +460,7 @@ const I18N = {
     "stats.tests":"tests · 1688 passed · 1 skipped","stats.cov":"line coverage","stats.rules":"static rules R1–R20","stats.matrix":"mutant gate · killed / clean","stats.skips":"platform / fixture skips",
     "feat.kicker":"What it does","feat.title":"One pipeline, <span class=\"hl\">from download to runtime.</span>",
     "feat.sub":"vet occupies the whole trust chain — download → scan → audit → score → decide → runtime watch — and by default stops there: it reports, it advises; interception exists only in the opt-in watch mode.",
-    "f1.t":"Deterministic static scan","f1.d":"R1–R20 rules over an AST (engine static-v27), verdicts produced only by the static layer — never spoofable by prompt injection. The scanner runs as an isolated subprocess: AST read-only, never eval'd.","f1.tag":"verdict · critical / suspicious / clean",
+    "f1.t":"Deterministic static scan","f1.d":"R1–R20 rules over an AST (engine static-v37), verdicts produced only by the static layer — never spoofable by prompt injection. The scanner runs as an isolated subprocess: AST read-only, never eval'd.","f1.tag":"verdict · critical / suspicious / clean",
     "f2.t":"Runtime guard — alarm only","f2.d":"T1 sentinel watches host resources (Linux: /proc; macOS: ps/lsof + fs watch — memory, forks, fds); T2 hooks wrap fs/child_process and attribute dangerous operations to the plugin that did them. Watches, never kills.","f2.tag":"alarm-only by default",
     "f3.t":"Honeypot lures","f3.d":"Fake credentials planted in an unobtrusive location (no honeypot keywords — anti-honeypot). Anyone rifling through key files gets caught red-handed with high confidence.","f3.tag":"opt-in · honeypot.enabled",
     "f4.t":"Audit-protocol skill","f4.d":"The agent reviews a plugin in preset steps and writes a health record to disk; `requireAudit` turns \"unaudited\" into \"unusable\". Official packages anchor to a content hash baseline (contentBaseline) — a changed tarball is surfaced, never silently trusted. vet ships criteria, not conclusions.","f4.tag":"vet-audit-protocol",
@@ -485,7 +485,7 @@ const I18N = {
     "a8.d":"Dual-OS CI gate: ubuntu coverage ratchet · macOS real ps/lsof integration",
     "s1.t":"Read stdin JSON","s1.d":"code / files / rules / targetKind / runtime.",
     "s2.d":"TypeScript compiler API — read-only, never eval'd.",
-    "s3.t":"Run rules R1–R20","s3.d":"engine static-v27 → score → staticScore → verdict → single-line stdout JSON.",
+    "s3.t":"Run rules R1–R20","s3.d":"engine static-v37 → score → staticScore → verdict → single-line stdout JSON.",
     "s4.d":"content hash + engine version + rule set + targetKind/runtime.",
     "s5.d":"Exact-version known-vuln query; silent network downgrade.",
     "dash.kicker":"Dashboard","dash.title":"Measured, <span class=\"hl\">not marketed.</span>",
@@ -529,7 +529,7 @@ const I18N = {
     "stats.tests":"用例 · 1688 通过 · 1 跳过","stats.cov":"行覆盖率","stats.rules":"静态规则 R1–R20","stats.matrix":"击杀门禁 · 击杀/全净","stats.skips":"平台/夹具跳过",
     "feat.kicker":"它能做什么","feat.title":"一条流水线，<span class=\"hl\">从下载到运行时。</span>",
     "feat.sub":"vet 占据整条信任链——下载 → 扫描 → 审计 → 评分 → 决定 → 运行时盯梢——默认止步于此：报告、建议；拦截只存在于显式 opt-in 的 watch 模式。",
-    "f1.t":"确定性静态扫描","f1.d":"AST 上的 R1–R20 规则（引擎 static-v27），verdict 只由静态层产出——提示注入无法欺骗。扫描器是独立子进程：AST 只读、从不 eval。","f1.tag":"verdict · critical / suspicious / clean",
+    "f1.t":"确定性静态扫描","f1.d":"AST 上的 R1–R20 规则（引擎 static-v37），verdict 只由静态层产出——提示注入无法欺骗。扫描器是独立子进程：AST 只读、从不 eval。","f1.tag":"verdict · critical / suspicious / clean",
     "f2.t":"运行时守卫 — 只报警","f2.d":"T1 哨兵监控宿主资源（Linux 走 /proc；macOS 走 ps/lsof + fs watch——内存/子进程/fd）；T2 钩子包装 fs/child_process，把危险操作按栈归因到对应插件。只看，从不杀。","f2.tag":"默认只报警",
     "f3.t":"蜜罐诱饵","f3.d":"在隐蔽位置放置假凭据（无蜜罐关键词——反蜜罐设计）。谁偷偷翻找密钥文件，当场高置信现形。","f3.tag":"opt-in · honeypot.enabled",
     "f4.t":"审查协议技能","f4.d":"agent 按预设步骤审查插件并落盘健康档案；`requireAudit` 把「未经审计」变成「不可用」。官方包锚定内容哈希基线（contentBaseline）——tarball 变化必显形，绝不静默信任。vet 只给判据，不给结论。","f4.tag":"vet-audit-protocol",
@@ -554,7 +554,7 @@ const I18N = {
     "a8.d":"双 OS 门禁 CI：ubuntu 覆盖率棘轮 · macOS 真 ps/lsof 集成",
     "s1.t":"读 stdin JSON","s1.d":"code / files / rules / targetKind / runtime。",
     "s2.d":"TypeScript compiler API —— 只读、从不 eval。",
-    "s3.t":"执行规则 R1–R20","s3.d":"引擎 static-v27 → 评分 → staticScore → verdict → 单行 stdout JSON。",
+    "s3.t":"执行规则 R1–R20","s3.d":"引擎 static-v37 → 评分 → staticScore → verdict → 单行 stdout JSON。",
     "s4.d":"内容 hash + 引擎版本 + 规则集 + targetKind/runtime。",
     "s5.d":"精确版本已知漏洞查询；网络失败静默降级。",
     "dash.kicker":"仪表盘","dash.title":"用数据说话，<span class=\"hl\">不靠营销。</span>",

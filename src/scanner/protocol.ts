@@ -17,9 +17,14 @@ export interface ScanRequest {
   rules?: Record<string, boolean>
   /** 扫描目标身份：'plugin'（DSH 插件包，严格逃逸判定，默认）| 'generic'（通用代码审计，R3 降级为能力触达面 info）。 */
   targetKind?: 'plugin' | 'generic'
-  /** 官方目录成员包（0.3.13/static-v26，与 scanner-bin 同步）：非授权源码产物（构建输出路径、
-   * 压缩/打包文件、.d.ts 声明）里的 critical/high 折为 info；第三方（缺省 false）只加标注。 */
+  /** 官方目录成员包（宿主按官方全集判定，0.3.13/static-v26；0.5.37/static-v36 起不看文件类别；
+   * 与 scanner-bin 同步）：全包 critical/high 折为 info（加「…（官方包降噪）」前缀，位置说明为
+   * 产物类别或「官方包」）；缺省 false = 第三方语义（只给产物加类别标注，不动 severity/verdict）。
+   * 身份核验仍由哈希基线 + registry 对账负责——本字段只做规则面降噪，不参与信任判定。 */
   officialFamily?: boolean
+  /** 官方降噪范围（0.5.38/static-v37，与 scanner-bin 同步）：'full'（缺省）= 全包折档；
+   * 'artifacts' = 只折产物文件的 critical/high，随包源码维持严格判定——宿主对 first-seen 用此档。 */
+  officialFoldScope?: 'full' | 'artifacts'
   /** 扫描基础（与 scanner-bin 同步）：'git' = 仅源码仓（R12 入口/patch 缺失降 info 不误报）；'npm' = registry tarball 真实发布物（默认）。 */
   scanBasis?: 'git' | 'npm'
   /** 宿主正在运行的 DSH 版本（0.5.24，与 scanner-bin 同步）：R12 需求闸门的版本对照输入；
@@ -102,11 +107,14 @@ export interface CapabilityManifest {
  * 0.5.31 起 static-v34：自报元数据不能自我降级——插件包的 bin/scripts 指向模块入口不再降级，
  * 入口（沿相对 import）可达的 test/ 文件不再按测试文件降级。
  * 0.5.32 起 static-v35：R3 解构成员单次遍历（不再 k×n）；R9 alternation 比较按次数计预算。
+ * 0.5.37 起 static-v36：官方家族降噪不再看文件类别（src/*.ts 与子进程入口同样折 info）。
+ * 0.5.38 起 static-v37：officialFoldScope='artifacts' 只折产物（first-seen 档）；cliFiles 按
+ * 绝对路径匹配；.tsx/.jsx/.mts/.cts 入扫描面；坏 package.json 补 R12 high。
  */
-export const CURRENT_ENGINE = 'static-v35' as const
+export const CURRENT_ENGINE = 'static-v37' as const
 
 export interface ScanReport {
-  /** 与 scanner-bin/protocol.ts 同步；0.3.3 起 static-v19，round-22 起 static-v20，0.3.8（C4 原生二进制感知）起 static-v21，0.3.9（审查修复批次）起 static-v22，0.3.10（R13 误报治理）起 static-v23，0.3.11（R3 dev/ops 脚本中间态）起 static-v24，0.3.12（R3 根级判定审查修正：相对包根平铺）起 static-v25，0.3.13（DSH 0.1.7-rc.1 同步：R12 数组 patch + 官方包产物降噪）起 static-v26；0.5.3（C2 盲区精确化：capabilities 增 esmNamedBuiltinModules，规则判定未改）起 static-v27；0.5.24（DSH 0.2.2 适配：R12 需求闸门 + 测试/CI 路径降级让位给声明入口）起 static-v28；0.5.25（需求闸门支持部分版本范围 >=0.2 / <0.3）起 static-v29；0.5.26（发布前自查：^1.2 caret 边界、engines.dsh 存在时不看 peer、非法范围形态补报）起 static-v30；0.5.27（x-range/`~>` 求值；OR 组整体失效）起 static-v31；0.5.29（R3 信号 0 存活探测降 info）起 static-v32；0.5.30（R11 fs.promises 链、R12 exports 形态、R13/R14/R20 去嵌套量词、跳过标记逐文件）起 static-v33；0.5.31（自报 bin/scripts 不得降级模块入口；入口可达的 test/ 不降级）起 static-v34；0.5.32（R3 解构遍历线性化；R9 分支比较计预算）起 static-v35。 */
+  /** 与 scanner-bin/protocol.ts 同步；0.3.3 起 static-v19，round-22 起 static-v20，0.3.8（C4 原生二进制感知）起 static-v21，0.3.9（审查修复批次）起 static-v22，0.3.10（R13 误报治理）起 static-v23，0.3.11（R3 dev/ops 脚本中间态）起 static-v24，0.3.12（R3 根级判定审查修正：相对包根平铺）起 static-v25，0.3.13（DSH 0.1.7-rc.1 同步：R12 数组 patch + 官方包产物降噪）起 static-v26；0.5.3（C2 盲区精确化：capabilities 增 esmNamedBuiltinModules，规则判定未改）起 static-v27；0.5.24（DSH 0.2.2 适配：R12 需求闸门 + 测试/CI 路径降级让位给声明入口）起 static-v28；0.5.25（需求闸门支持部分版本范围 >=0.2 / <0.3）起 static-v29；0.5.26（发布前自查：^1.2 caret 边界、engines.dsh 存在时不看 peer、非法范围形态补报）起 static-v30；0.5.27（x-range/`~>` 求值；OR 组整体失效）起 static-v31；0.5.29（R3 信号 0 存活探测降 info）起 static-v32；0.5.30（R11 fs.promises 链、R12 exports 形态、R13/R14/R20 去嵌套量词、跳过标记逐文件）起 static-v33；0.5.31（自报 bin/scripts 不得降级模块入口；入口可达的 test/ 不降级）起 static-v34；0.5.32（R3 解构遍历线性化；R9 分支比较计预算）起 static-v35；0.5.37（官方家族降噪覆盖随包源码与子进程入口）起 static-v36；0.5.38（officialFoldScope artifacts-only 折档；cliFiles 按绝对路径匹配；tsx/jsx/mts/cts 入扫描面；坏 package.json 补 R12 high）起 static-v37。 */
   engine: typeof CURRENT_ENGINE
   sourceCount: number
   findings: Finding[]

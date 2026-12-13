@@ -18,11 +18,16 @@ export interface ScanRequest {
   rules?: Record<string, boolean>
   /** 扫描目标身份：'plugin'（DSH 插件包，严格逃逸判定，默认）| 'generic'（通用代码审计，R3 降级为能力触达面 info）。 */
   targetKind?: 'plugin' | 'generic'
-  /** 官方目录成员包（宿主按官方全集判定，0.3.13/static-v26）：非授权源码产物（构建输出路径、
-   * 压缩/打包文件、.d.ts 声明）里的 critical/high 折为 info（加「…（官方包降噪）」前缀）；
-   * 缺省 false = 第三方语义（只加产物标注，不动 severity/verdict）。身份核验仍由哈希基线 +
-   * registry 对账负责——本字段只做规则面降噪，不参与信任判定。 */
+  /** 官方目录成员包（宿主按官方全集判定，0.3.13/static-v26；0.5.37/static-v36 起不看文件类别）：
+   * 全包 critical/high 折为 info（加「…（官方包降噪）」前缀，位置说明为产物类别或「官方包」）；
+   * 缺省 false = 第三方语义（只给产物加类别标注，不动 severity/verdict）。身份核验仍由哈希
+   * 基线 + registry 对账负责——本字段只做规则面降噪，不参与信任判定。 */
   officialFamily?: boolean
+  /** 官方降噪范围（0.5.38/static-v37，与 scanner-bin 同步）：'full'（缺省）= 全包折档；
+   * 'artifacts' = 只折产物文件（artifactKind 命中）的 critical/high，随包源码维持严格判定——
+   * 宿主对 first-seen（只有自身哈希、尚无注册表背书）用此档：官方升级噪音仍消，但源码里的
+   * 逃逸形态仍是唯一能在首见窗口暴露伪造官方名包的确定性信号（round-16 决策 1）。 */
+  officialFoldScope?: 'full' | 'artifacts'
   /** 扫描基础（接入 dsh.so 静态注册站）：'npm' = registry tarball 真实发布物（入口/patch 声明对照发布物有效）；
    * 'git' = 仅源码仓（通常不提交 lib/ 等构建产物），此时 R12 入口/patch 缺失降 info 不误报。缺省按 npm 语义。 */
   scanBasis?: 'git' | 'npm'
@@ -165,7 +170,7 @@ export interface ScanReport {
    * 0.5.29：R3 认 `process.kill(target, 0)` 为存活探测（info）——0 号信号不投递，此前与
    * SIGKILL 同判 high，DSH 的 plugin-manager / atomic-write / subprocess-local 都这么写。
    * 判定变化，旧缓存作废。 */
-  engine: 'static-v35'
+  engine: 'static-v37'
   sourceCount: number
   findings: Finding[]
   staticScore: number
@@ -267,10 +272,17 @@ export interface ScanResponse {
  * `engines.dsh` 存在时不再看 peer、非法形态（非对象 / 空范围 / dist-tag / 逗号）补报。
  * 0.5.27：x-range 与 `~>` 进入求值；任一 OR 组确证非法 → 整段不满足。
  * 0.5.29：R3 把 `process.kill(pid, 0)` 认成存活探测（info，不投递信号）。
- * 判定变化，旧缓存作废。 */
-export const ENGINE_VERSION = 'static-v35' as const
+ * 0.5.37：官方家族降噪不再看文件类别——随包发布的 src/*.ts 与子进程入口文件同样折
+ * critical/high→info（Dsh 0.3.0 的 dsh-exec-host 实测：process.exit 收尾被判能力逃逸）。
+ * 判定变化，旧缓存作废。
+ * 0.5.38（全面审计修复批）：① request.officialFoldScope='artifacts' 时官方降噪只折产物文件
+ * （宿主对 first-seen 用此档，关上「伪造官方名首见即全包 clean」面）；② cliFiles 改包根相对
+ * 绝对路径匹配（同 basename 的诱饵 bin 不再降级真实载荷）；③ .tsx/.jsx/.mts/.cts 进入扫描面；
+ * ④ package.json 不可解析补 R12 high——判定变化，旧缓存作废。 */
+export const ENGINE_VERSION = 'static-v37' as const
 
-/** The rules of static-v35（相对 v34：R3 解构成员改为单次遍历（199KB/8000 成员 42s→毫秒）；R9 的 alternation 两两比较按次数计入工作预算（40000 分支 14.4s→毫秒，超预算按不互斥保守报）。
+/** The rules of static-v37（相对 v36：officialFoldScope 支持 artifacts-only 折档；cliFiles 按绝对路径匹配；tsx/jsx/mts/cts 入扫描面；坏 package.json 补 R12 high。第三方包判定不变。
+ * 前序 v35（相对 v34：R3 解构成员改为单次遍历（199KB/8000 成员 42s→毫秒）；R9 的 alternation 两两比较按次数计入工作预算（40000 分支 14.4s→毫秒，超预算按不互斥保守报）。
  * 前序 v34（相对 v33：自报元数据不能自我降级——插件包的 bin/scripts 指向模块入口不再降级，入口可达的 test/ 文件不再降级（round-24）。
  * 前序 v33（相对 v32：R11 认 `require('fs').promises.<op>`；R12 认 exports 数组与顶层条件糖；R13 端点形状改线性判定、R14/R20 量词有界化（ReDoS）；预算跳过时逐个文件留 R8。
  * 前序 v32（相对 v31：R3 信号 0 存活探测降 info。前序 v31 相对 v30：补 x-range/`~>`、OR 组整体失效语义。前序 v30 相对 v29：修 `^1.2` 的 caret 边界与 engines.dsh/peer 的判定顺序，补非法范围形态。前序 v29 支持部分版本范围 >=0.2 / <0.3。前序 v28 相对 v27：R12 增 DSH 需求闸门；测试/CI 路径降级让位给包声明的入口。前序 v27 只给 capabilities 补了 esmNamedBuiltinModules，不改任何判定。前序 v26（相对 v25）变化：0.3.13 新增 request.officialFamily——官方目录成员包的
@@ -292,7 +304,8 @@ export const RULE_IDS = ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', '
 export interface RuleContext {
   request: ScanRequest
   runtime: Runtime
-  /** 包内 bin 入口文件的 basename 集合（engine 从 package.json bin 字段解析，round-7）——
+  /** 包内 bin 入口文件的绝对路径集合（engine 从 package.json bin/scripts 字段按包根解析，
+   * 0.5.38 起不再用 basename——同名诱饵 bin 不能降级他处载荷文件）——
    * bin 脚本永远独立运行（CLI），按通用代码判定：R2/R3 降级能力触达面、R9 死循环降 medium。 */
   cliFiles?: Set<string>
   /** 应用型包（package.json 声明非空 bin，round-7）：process 访问是产品功能（CLI/TUI/server），
@@ -312,6 +325,3 @@ export interface RuleContext {
    * 测试/CI 路径降级必须让位给声明：入口在 test/ 里的包，那一片就是产品代码。 */
   entryFiles?: Set<string>
 }
-
-export const SEVERITIES: readonly Severity[] = ['critical', 'high', 'medium', 'info']
-export const CONFIDENCES: readonly Confidence[] = ['certain', 'likely', 'heuristic']

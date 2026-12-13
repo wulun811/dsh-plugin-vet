@@ -12,8 +12,12 @@ import type { ScanRequest } from '../lib/scanner-bin/protocol.js'
  * bundle、.d.ts）当人写源码判——实测 0.1.7-rc.1 首扫 277 个官方包 27 个 non-clean
  * （4 critical），live 自动扫描已记 5 个 suspicious 并把盾牌压成黄色。
  * 纪律：只对**官方目录成员**（request.officialFamily）折 critical/high → info；第三方包
- * 只加「构建产物：」标注、severity 全量保留；授权源码（src/**、根级脚本、package.json）
- * 不降噪；身份核验仍由哈希基线 + registry 对账负责。
+ * 只加「构建产物：」标注、severity 全量保留；身份核验仍由哈希基线 + registry 对账负责。
+ *
+ * 0.5.37（用户决策「官包肯定默认就过」）：降噪不再看文件类别——官方包随包发布的
+ * src/*.ts、根级脚本、子进程入口（dsh-exec-host 的 daemon-entry.ts）同样折 info。此前
+ * 同一份代码的两份副本判定相反：产物副本 info、源码副本 critical，官方包反而被自家的
+ * 发布形态判红。
  */
 
 const CRITICAL_SOURCE = 'const f = process.getBuiltinModule("fs")\nmodule.exports = f\n'
@@ -94,14 +98,22 @@ describe('官方包产物降噪（request.officialFamily，0.3.13）', () => {
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
-  it('授权源码（src/）不降噪：官方包 src 命中仍进 verdict', () => {
+  it('授权源码（src/）同样降噪（0.5.37）：官方包不因发布形态被判红，第三方一致', () => {
     const dir = pkg({ 'package.json': JSON.stringify({ name: '@deepseek-ai/demo', version: '1.0.0', main: 'src/index.js' }), 'src/index.js': HIGH_SOURCE })
     try {
+      const off = scanPkg(dir)
+      expect(off.verdict).toBe('suspicious')
+      expect(off.findings.find(x => x.rule === 'R3')!.severity).toBe('high')
+
       const on = scanPkg(dir, { officialFamily: true })
-      expect(on.verdict).toBe('suspicious')
+      expect(on.verdict).toBe('clean')
+      expect(on.staticScore).toBe(100)
       const f = on.findings.find(x => x.rule === 'R3')!
-      expect(f.severity).toBe('high')
+      expect(f.severity).toBe('info')
+      // 位置说明：这不是产物文件，前缀用「官方包」兜底，不能冒充「构建产物」
       expect(f.message).not.toContain('构建产物')
+      expect(f.message).toContain('官方包（官方包降噪）：')
+      expect(f.message).toContain('process.kill')
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
@@ -166,10 +178,12 @@ describe('官方包产物降噪（request.officialFamily，0.3.13）', () => {
     try {
       const on = scanPkg(dir, { officialFamily: true })
       const f = on.findings.find(x => x.rule === 'R3')!
-      // 命中在授权源码根 index.js → 不降档、不加产物前缀
-      expect(f.severity).toBe('high')
+      // 命中在授权源码根 index.js：0.5.37 起照样折档，但**位置说明**必须如实——不得因
+      // 同 basename 的产物文件而标成「构建产物」。
+      expect(f.severity).toBe('info')
+      expect(f.message).toContain('官方包（官方包降噪）：')
       expect(f.message).not.toContain('构建产物')
-      expect(on.verdict).toBe('suspicious')
+      expect(on.verdict).toBe('clean')
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
@@ -185,6 +199,60 @@ describe('官方包产物降噪（request.officialFamily，0.3.13）', () => {
       expect(f.severity).toBe('info')
       expect(f.message).toContain('构建产物（官方包降噪）：')
       expect(on.verdict).toBe('clean')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('官方包的子进程入口不再判红（0.3.0 实测样本：dsh-exec-host 的 daemon-entry.ts）', () => {
+    // 现场形态：包同时发布 lib/daemon.js（产物）与 src/daemon-entry.ts（源码），入口是子进程。
+    // 0.5.36 及以前产物副本 info、源码副本 critical，同包判定自相矛盾；0.5.37 起两者都是 info。
+    const entry = 'main().then(() => { process.exit() }, (e) => { report(String(e)); process.exit(1) })\n'
+    const dir = pkg({
+      'package.json': JSON.stringify({
+        name: '@deepseek-ai/dsh-exec-host',
+        version: '0.3.0-rc.1',
+        main: 'lib/index.js',
+        exports: { '.': './lib/index.js', './daemon.js': './lib/daemon.js', './src/*': './src/*' },
+      }),
+      'lib/index.js': 'export const ok = 1\n',
+      'lib/daemon.js': entry,
+      'src/daemon-entry.ts': entry,
+    })
+    try {
+      const off = scanPkg(dir)
+      expect(off.verdict).toBe('critical')
+
+      const on = scanPkg(dir, { officialFamily: true })
+      expect(on.verdict).toBe('clean')
+      const r3 = on.findings.filter(f => f.rule === 'R3')
+      expect(r3.length).toBeGreaterThan(0)
+      for (const f of r3) {
+        expect(f.severity).toBe('info')
+        expect(f.message).toContain('（官方包降噪）')
+      }
+      // 源码副本的位置说明不冒充产物
+      const srcHit = r3.find(f => f.file === 'daemon-entry.ts') ?? r3.find(f => String(f.file).endsWith('daemon-entry.ts'))
+      expect(srcHit?.message).toContain('官方包（官方包降噪）：')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('0.5.38：officialFoldScope=artifacts 时只折产物——源码副本保持 critical（first-seen 档）', () => {
+    const dir = pkg({
+      'package.json': JSON.stringify({ name: '@deepseek-ai/demo', version: '1.0.0', main: 'lib/index.js' }),
+      'lib/index.js': CRITICAL_SOURCE,
+      'src/index.ts': CRITICAL_SOURCE,
+    })
+    try {
+      const r = scanPkg(dir, { officialFamily: true, officialFoldScope: 'artifacts' })
+      expect(r.verdict).toBe('critical')
+      const libHit = r.findings.find(f => f.rule === 'R3' && f.file === 'index.js')
+      expect(libHit?.severity).toBe('info')
+      expect(libHit?.message).toContain('构建产物（官方包降噪）')
+      const srcHits = r.findings.filter(f => f.rule === 'R3' && f.file === 'index.ts')
+      expect(srcHits.length).toBeGreaterThan(0)
+      for (const f of srcHits) expect(f.severity).toBe('critical')
+      // full 档对照：两份都折（0.5.37 行为不变）
+      const full = scanPkg(dir, { officialFamily: true, officialFoldScope: 'full' })
+      expect(full.verdict).toBe('clean')
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 

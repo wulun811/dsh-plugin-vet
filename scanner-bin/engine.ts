@@ -22,7 +22,10 @@ import { ENGINE_VERSION } from './protocol.js'
 import { queryOsv, type OsvVuln } from './osv.js'
 import type { CapabilityManifest, Finding, OsvOutcome, ScanReport, ScanRequest, ScanResponse } from './protocol.js'
 
-const SCANNABLE_EXT = new Set(['js', 'ts', 'mjs', 'cjs'])
+// 0.5.38：tsx/jsx/mts/cts 入扫描面——此前以 .tsx 为入口的插件/web 文件整段隐形（静默 clean）。
+const SCANNABLE_EXT = new Set(['js', 'ts', 'mjs', 'cjs', 'tsx', 'jsx', 'mts', 'cts'])
+/** 能承载可执行片段、但 AST 面没有解析器的模板/单文件组件扩展（0.5.38）：命中文件留 R8 明示未扫。 */
+const UNSCANNED_SCRIPT_EXT = new Set(['vue', 'svelte', 'astro', 'ejs', 'hbs', 'handlebars', 'eta', 'njk', 'pug', 'jade', 'erb', 'twig'])
 
 /** Node 内建模块集合（R16 幽灵依赖排除用）：代码里 import 'fs'/'path' 等裸内建
  * 是 CJS 惯用写法，不是「引用了未声明的第三方包」——require('fs') 从不依赖
@@ -51,7 +54,8 @@ function extOf(file: string): string | undefined {
 /** 无扩展名文件是否按 JS 解析（round-16）：package.json bin/scripts 引用的入口，或
  * 内容首行是 node shebang（`#!/usr/bin/env node`）；二进制/无特征文件跳过（防误解析）。 */
 function isExtensionlessJs(file: string, referenced: Set<string> | undefined): boolean {
-  if (referenced !== undefined && referenced.has(basename(file))) return true
+  // 0.5.38：cliFiles 已按绝对路径存——同口径比对（resolve + '/' 归一化），basename 命中作废。
+  if (referenced !== undefined && referenced.has(resolve(file).replace(/\\/g, '/'))) return true
   try {
     // 0.3.9（审查修复）：stat 前置守卫——与 sniffNativeBinary 同款纪律。此前直接
     // openSync('r')，无扩展名 FIFO 会让同步循环永久阻塞（deadline/宿主 timeoutMs 都
@@ -331,9 +335,17 @@ function packageShape(content: string, pkgRoot?: string): { cliFiles: Set<string
       }
       walkExports(pkg.exports)
     }
+    // 0.5.38：cliFiles 存包根解析出的绝对路径（归一化 '/'）。旧实现只存 basename——声明一个
+    // 同名诱饵 bin（"bin":"vendor/payload.js"）即可把 src/payload.js 的真实载荷一并降级；
+    // 绝对路径后 basename 相同、路径不同不再互相命中（规则侧用 ctx.filePath 同口径比对）。
+    const cliRoot = pkgRoot ?? '.'
+    const addCli = (raw: string): void => {
+      const p = raw.replace(/\\/g, '/').replace(/^\.\//, '')
+      if (p === '' || p === '.') return
+      cliFiles.add(resolve(cliRoot, p).replace(/\\/g, '/'))
+    }
     for (const e of entries) {
-      const name = basename(e.replace(/^\.\//, ''))
-      if (name !== '' && name !== '.') cliFiles.add(name)
+      addCli(e)
     }
     const scripts = pkg.scripts
     if (typeof scripts === 'object' && scripts !== null) {
@@ -342,8 +354,7 @@ function packageShape(content: string, pkgRoot?: string): { cliFiles: Set<string
         // 取命令中首个"像路径"的 token（node scripts/install、node --no-warnings bin/start …）
         const tok = v.trim().split(/\s+/).find(t => t.includes('/') || t.includes('\\'))
         if (tok !== undefined) {
-          const name = basename(tok.replace(/^\.\//, '').replace(/\\/g, '/'))
-          if (name !== '' && name !== '.') cliFiles.add(name)
+          addCli(tok)
         }
       }
     }
@@ -483,19 +494,25 @@ function isMinifiedContent(content: string): boolean {
 }
 
 /**
- * 非授权源码产物的 finding 后处理（0.3.13）：命中落在构建输出/压缩产物/类型声明里时，
- * 加类别前缀；官方目录成员包（request.officialFamily）额外把 critical/high 折为 info
- * （message 带「（官方包降噪）」），第三方包只标注、severity/verdict 全量保留。
- * 只处理 decisive 档（critical/high/medium）——info 观测不加前缀，避免噪音。
+ * finding 后处理：类别前缀 + 官方家族降噪。
+ *
+ * 0.3.13 建立：命中落在构建输出/压缩产物/类型声明里时加类别前缀；官方目录成员包
+ * （request.officialFamily）把 critical/high 折为 info（message 带「（官方包降噪）」）。
+ * 0.5.37（用户决策「官包肯定默认就过」）：降噪不再看**文件类别**——官方包随包发布的
+ * `src/*.ts` 与 `daemon-entry.ts` 这类子进程入口，同一份代码的构建产物早已是 info，
+ * 源码却还挂着 critical（0.3.0 的 dsh-exec-host 就是实测样本：`process.exit` 收尾被判
+ * 能力逃逸）。身份由内容哈希/registry 层给（vet 不替官方包做防伪，见 SECURITY.md），
+ * 扫描层只回答「这段代码能做什么」，不回答「官方包可不可信」——所以官方家族一律折档，
+ * 类别前缀退化为**位置说明**（产物/源码都以「官方包」兜底）。第三方包原样保留。
+ * 只处理 decisive 档——本来就是 info 的观测不加前缀，避免噪音。
  *
  * 归因键：规则落 finding.file 时可能给**完整路径**也可能给 **basename**（AST 路径统一补
  * basename）。完整路径键总是精确；basename 键仅在本次扫描里该 basename **唯一**时才启用
  * ——否则同包 `index.js`（授权源码）与 `lib/index.js`（构建产物）会互相串味，把授权源码
- * 的命中误折（实测自审发现的窄口径误判窗口）。
+ * 的命中误标成构建产物（实测自审发现的窄口径误判窗口）。
  * 原地修改 findings，必须在 computeScore/computeVerdict 之前调用。
  */
-function applyArtifactGrading(findings: Finding[], artifacts: ArtifactScan, officialFamily: boolean): void {
-  if (artifacts.files.length === 0) return
+function applyGrading(findings: Finding[], artifacts: ArtifactScan, officialFamily: boolean, foldScope?: 'full' | 'artifacts'): void {
   const keys = new Map<string, string>()
   for (const { path, base, kind } of artifacts.files) {
     keys.set(path, kind)
@@ -504,14 +521,16 @@ function applyArtifactGrading(findings: Finding[], artifacts: ArtifactScan, offi
     if (artifacts.basenameKinds.get(base)?.size === 1) keys.set(base, kind)
   }
   for (const f of findings) {
-    if (f.file === undefined) continue
-    const kind = keys.get(f.file)
-    if (kind === undefined) continue
     if (f.severity === 'info') continue
-    if (officialFamily && (f.severity === 'critical' || f.severity === 'high')) {
+    const kind = f.file === undefined ? undefined : keys.get(f.file)
+    // 0.5.38：'artifacts' 档只折产物文件（kind 已知）；源码命中维持严格——宿主给 first-seen
+    // （无注册表背书的自身基线）用此档，伪造官方名包在首见窗口仍会在源码翻红。
+    if (officialFamily && (f.severity === 'critical' || f.severity === 'high')
+      && (foldScope !== 'artifacts' || kind !== undefined)) {
       f.severity = 'info'
-      f.message = kind + '（官方包降噪）：' + f.message
-    } else {
+      // 官方家族一律降噪：文件类别只是位置说明，产物/源码都用同一个前缀收口。
+      f.message = (kind ?? '官方包') + '（官方包降噪）：' + f.message
+    } else if (kind !== undefined) {
       f.message = kind + '：' + f.message
     }
   }
@@ -621,11 +640,19 @@ function scanFiles(request: ScanRequest): ScanResponse {
     // ② 测试/CI 降级要让位给**可达性**：入口 import 到的文件同样是产品代码。
     if (request.targetKind === 'plugin') {
       for (const abs of shape.moduleFiles) {
-        const name = basename(abs)
-        if (name !== '') shape.cliFiles.delete(name)
+        // 0.5.38：cliFiles 已按绝对路径存（与 moduleFiles 同口径直删）——旧 basename 删法在
+        // 绝对路径集合下永远删不中，降级面会漏回来。
+        shape.cliFiles.delete(abs)
       }
     }
-    for (const reachable of reachableFromEntries(shape.entryFiles)) shape.entryFiles.add(reachable)
+    const reachableList = [...reachableFromEntries(shape.entryFiles)]
+    for (const reachable of reachableList) shape.entryFiles.add(reachable)
+    if (request.targetKind === 'plugin') {
+      // 0.5.38：**模块入口**可达文件同时移出 cliFiles——它被 main/module/exports import，
+      // 就是产品代码，即使 package.json 同时把它声明为 bin/scripts 也不得降级。
+      // 注意范围：entryFiles 混着 bin 声明本身，从它算可达集会把 bin 入口自己误删（P4 回归）。
+      for (const abs of reachableFromEntries(shape.moduleFiles)) shape.cliFiles.delete(abs)
+    }
   }
   // P0-2 #9（R16）：依赖健康上下文（幽灵/僵尸对账 + 缓存指纹）
   const depsInfo = buildDepsInfo(request.files)
@@ -635,6 +662,9 @@ function scanFiles(request: ScanRequest): ScanResponse {
   // round-25（内存）：用生成器喂给 cacheKey——内容边读边哈希，读完即丢。
   // 旧写法 `request.files.map(...)` 会在进入 cacheKey 之前把所有文件同时读进内存
   // （实测 560 × 8MB → RSS 4.8GB，且这段读盘不受扫描预算约束）。
+  // 0.5.38（TOCTOU）：key 阶段的 stat 快照（size:mtimeMs:ino）——写缓存前复验：两读之间
+  // 文件被改过 → 报告是哪一趟的字节都说不清，跳过写缓存（宁可 miss 一次，不毒一键）。
+  const keySnapshot = new Map<string, string>()
   const key = cacheKey(
     (function* fileContents() {
       for (const file of request.files ?? []) {
@@ -647,6 +677,7 @@ function scanFiles(request: ScanRequest): ScanResponse {
             yield { path: file, content: 'vet-skipped:size=' + (st.isFile() ? st.size : 0) }
             continue
           }
+          keySnapshot.set(file, `${st.size}:${st.mtimeMs}:${st.ino}`)
         } catch {
           // stat 失败 → 走 readOrDefault 的空串兜底
         }
@@ -665,6 +696,8 @@ function scanFiles(request: ScanRequest): ScanResponse {
       // 0.3.13：officialFamily 改变 severity（产物降噪）→ 入 key，否则官方扫描的降噪报告
       // 会被同字节的第三方扫描命中（反向亦然）
       officialFamily: request.officialFamily,
+      // 0.5.38：foldScope 改变所折文件集 → 入 key（与 cache.ts 的 ofs 槽对应）
+      officialFoldScope: request.officialFoldScope,
       // 0.5.24：R12 需求闸门按本机 DSH 版本判定 → 入 key（见 cache.ts 注记）
       dshVersion: request.dshVersion,
     },
@@ -703,7 +736,28 @@ function scanFiles(request: ScanRequest): ScanResponse {
         continue
       }
       const json = readOrDefault(file)
-      if (json === '') continue
+      if (json === '') {
+        // 0.5.38：读不到的 package.json 不再静默消失——清单面（R10/R12/R19）整段未审，
+        // 留 R8 元 finding（deny/gate 侧据此按覆盖缺口 fail-closed）。
+        findings.push(skipFinding(file))
+        continue
+      }
+      // 0.5.38：坏 JSON 此前在 R10/R12/R19 三处各自静默返回 []——整包还能拿 clean。
+      // 清单不可解析 = 契约面未审（devDeps/engines/入口声明都读不到），补一条 R12 high。
+      if (request.rules?.['R12'] !== false) {
+        try {
+          JSON.parse(json)
+        } catch {
+          findings.push({
+            rule: 'R12',
+            severity: 'high',
+            confidence: 'certain',
+            message: 'package.json 不可解析（JSON 损坏）——契约/供应链/依赖面无法核对，按未审处理',
+            evidence: json.slice(0, 120),
+            file: 'package.json',
+          })
+        }
+      }
       if (request.rules?.['R10'] !== false) {
         // 0.3.13：官方目录成员按 generic 语义做清单观测——R10 的 install 钩子对官方包是
         // native 编译等合法安装步骤（规则自带 generic 文案 + info 档），而 auto-scan 不传
@@ -782,7 +836,14 @@ function scanFiles(request: ScanRequest): ScanResponse {
       // round-16：无扩展名文件——npm 标准形态（bin 入口、postinstall 脚本）此前整段隐形
       // （连 R8 提示都没有）。按 JS 解析需形态证据：package.json bin/scripts 引用或 node
       // shebang；其余无扩展名文件（二进制、无特征文本）照旧跳过（不误解析）。
-      if (ext !== undefined || !isExtensionlessJs(file, shape?.cliFiles)) continue
+      // 0.5.38：JS 家族外的脚本/模板扩展（.vue/.svelte/.ejs…）也留 R8——它们能承载
+      // 可执行片段而 AST 面看不见，静默 continue 等于谎报已审；资源类扩展（.css/.html/.json）
+      // 不在此列，避免资产文件把 R8 计数刷噪。
+      if (ext !== undefined) {
+        if (UNSCANNED_SCRIPT_EXT.has(ext)) findings.push(skipFinding(file))
+        continue
+      }
+      if (!isExtensionlessJs(file, shape?.cliFiles)) continue
     }
     // 大文件预检（技术债偿还）：readFileSync 前先 stat，超限即 R8-skip（不整读、不 OOM）
     // round-16 review（D3）：非常规文件同判跳过（见 sizeWithinBudget 注释——/dev/zero 等
@@ -802,7 +863,13 @@ function scanFiles(request: ScanRequest): ScanResponse {
     // 与 R8-skip 同族：当前文件记一条 info 元 finding，继续扫下一个。
     try {
       const code = readOrDefault(file)
-      if (code === '') continue
+      if (code === '') {
+        // 0.5.38：非空文件却读出空串（权限/竞态消失）不再静默——留 R8；真空文件不留（无可审内容）。
+        try {
+          if (statSync(file).size > 0) findings.push(skipFinding(file))
+        } catch { /* stat 失败：文件已消失，同样是覆盖缺口 */ findings.push(skipFinding(file)) }
+        continue
+      }
       // 0.3.13：产物分类（构建输出路径/压缩内容/类型声明）——供报告前统一加标注与官方降噪
       const artifact = artifactKind(file, code, pkgJson === undefined ? undefined : dirname(pkgJson))
       const base = basename(file)
@@ -810,7 +877,7 @@ function scanFiles(request: ScanRequest): ScanResponse {
       kinds.add(artifact ?? '')
       artifacts.basenameKinds.set(base, kinds)
       if (artifact !== undefined) artifacts.files.push({ path: file, base, kind: artifact })
-      const language = ext === 'ts' ? 'ts' : 'js'
+      const language = ext === 'ts' || ext === 'mts' || ext === 'cts' || ext === 'tsx' ? 'ts' : 'js'
       const sf = parseSource(code, basename(file), language)
       // N2：解码预处理（每文件独立采集，结果并入 R13/R7/R11 语料）
       const decodedLiterals = collectDecodedLiterals(sf, basename(file))
@@ -863,14 +930,23 @@ function scanFiles(request: ScanRequest): ScanResponse {
     if (zombie.length > 0) capabilities.zombieDeps = zombie
     findings.push(...depsFindings(ghost, zombie))
   }
-  // 0.3.13：产物标注 + 官方包降噪——必须在 buildReport（评分/verdict）之前生效
-  applyArtifactGrading(findings, artifacts, request.officialFamily === true)
+  // 0.3.13 产物标注 / 0.5.37 官方家族全文件降噪——必须在 buildReport（评分/verdict）之前生效
+  applyGrading(findings, artifacts, request.officialFamily === true, request.officialFoldScope)
   const report = buildReport(request, findings, sourceCount, capabilities)
   // 0.3.9（审查修复）：预算耗尽的部分结果**不写缓存**——此前无条件 writeCached，首轮在
   // deadline 下跳过的尾部文件（payload 常被故意放到枚举末尾）会把假 clean 永久固化：
   // 缓存键不含预算/超时维度，之后预算充裕的重扫也命中该条目（实测：首轮 clean+R8，
   // 无限预算复扫 14ms 返回同一份 clean，新缓存目录才现形 suspicious）——静默漏判通道。
-  if (!budgetExceeded) writeCached(key, report, cacheDir, request.cacheNonce ?? '')
+  if (!budgetExceeded) {
+    let snapshotIntact = true
+    for (const [f, sig] of keySnapshot) {
+      try {
+        const st = statSync(f)
+        if (`${st.size}:${st.mtimeMs}:${st.ino}` !== sig) { snapshotIntact = false; break }
+      } catch { snapshotIntact = false; break }
+    }
+    if (snapshotIntact) writeCached(key, report, cacheDir, request.cacheNonce ?? '')
+  }
   return { ok: true, report }
 }
 
@@ -1138,11 +1214,6 @@ export async function queryUpstreamRadar(
 }
 
 let upstreamRadarWarned = false
-
-/** 单测辅助：重置模块级 warn 标志（进程内测试隔离；生产每次扫描为独立子进程，天然每次只警告一次）。 */
-export function resetUpstreamRadarWarned(): void {
-  upstreamRadarWarned = false
-}
 
 /**
  * 供应链检查：直接依赖 OSV + 传递依赖 upstream-radar。

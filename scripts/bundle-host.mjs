@@ -29,7 +29,6 @@ await build({
     '@deepseek-ai/cordis',
     '@deepseek-ai/dsh-tools',
     '@deepseek-ai/schemastery',
-    '@deepseek-ai/dsh-invariants',
     '@deepseek-ai/dsh-session',
     '@deepseek-ai/dsh-llm',
   ],

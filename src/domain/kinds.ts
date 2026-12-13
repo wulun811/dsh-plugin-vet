@@ -197,11 +197,6 @@ export function knownCodes(): ReadonlySet<string> {
   return CODE_SET
 }
 
-/** 某个 code 的语义分类；未登记返回 `undefined`。 */
-export function semanticOf(code: string): SemanticClass | undefined {
-  return specFor(code)?.semantic
-}
-
 /** 由证据来源推导合并键前缀（施工图 §4 的 tier 映射，补齐 `sentinel→t1`）。 */
 export function tierOfSource(source: string): AlarmTier {
   switch (source) {

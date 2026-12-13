@@ -338,7 +338,7 @@ describe('internal/plugin guard', () => {
     expect(ctx.logger.info).not.toHaveBeenCalled()
   })
 
-  it('决策 1：官方包 first-seen/match 也跑静态扫描，仅豁免 deny 升级（critical 不拦截）', async () => {
+  it('0.5.38：官方包 first-seen 源码 critical 在 deny 下拦截；match 后全包折档豁免', async () => {
     const profile = mkdtempSync(join(tmpdir(), 'vet-official-'))
     const bdir = mkdtempSync(join(tmpdir(), 'vet-bl-'))
     const pkg = join(profile, 'node_modules', '@deepseek-ai', 'evil-official')
@@ -352,13 +352,12 @@ describe('internal/plugin guard', () => {
       const status = new VetStatus()
       installInternalPluginGuard(ctx as never, cfg({ mode: 'deny', denyOn: 'critical', contentBaseline: true }), status)
       const h = ctx.handlers.get('internal/plugin')![0]
-      // first-seen：扫描跑（info 留档）但 deny 升级豁免（TOFU 窗口修复：扫描是唯一能识别
-      // 冒名 tarball 的确定性检查；官方信任锚不因静态 verdict 拦截）
+      // first-seen：基线是自身哈希（循环自证，无注册表背书）→ 0.5.38 起不再豁免 deny，
+      // 源码（index.js 根级）按 artifacts 档不折 → critical → deny 拦截（TOFU 窗口收口）。
       const f = fiber({ entry: { options: { name: '@deepseek-ai/evil-official' } } })
-      expect(() => h(f)).not.toThrow()
-      expect(f.dispose).not.toHaveBeenCalled()
-      expect(ctx.logger.info).toHaveBeenCalledWith(expect.stringContaining('auto-scan @deepseek-ai/evil-official'))
-      // match（内容一致）：同样扫描、同样不拦截
+      expect(() => h(f)).toThrow()
+      expect(f.dispose).toHaveBeenCalled()
+      // match（内容一致，基线已在首见时落盘）：全包折档 + deny 豁免，同样扫描、不拦截
       ctx.logger.info.mockClear()
       const f2 = fiber({ entry: { options: { name: '@deepseek-ai/evil-official' } } })
       expect(() => h(f2)).not.toThrow()
@@ -371,7 +370,7 @@ describe('internal/plugin guard', () => {
     }
   })
 
-  it('0.3.13：catalog 内官方包的构建产物命中折 info（auto-scan verdict clean）；授权源码命中仍 critical', async () => {
+  it('0.3.13/0.5.37/0.5.38：catalog 内官方包 first-seen 只折产物、源码严格；match 后全包折 info', async () => {
     setCatalogAutoRefresh(false)
     const profile = mkdtempSync(join(tmpdir(), 'vet-ofscan-'))
     const bdir = mkdtempSync(join(tmpdir(), 'vet-ofbl-'))
@@ -395,7 +394,13 @@ describe('internal/plugin guard', () => {
       // report 模式为异步 spawn 扫描：两次 auto-scan 各自完成后才打日志（实测约 1-2s）
       await vi.waitFor(() => {
         expect(ctx.logger.info).toHaveBeenCalledWith(expect.stringContaining('auto-scan @deepseek-ai/dsh-tools → clean'))
+        // 0.5.38：first-seen 只折产物——lib/ 里的逃逸折 info（clean），根级源码副本维持严格（critical）
         expect(ctx.logger.info).toHaveBeenCalledWith(expect.stringContaining('auto-scan @deepseek-ai/dsh-session → critical'))
+      }, { timeout: 10_000 })
+      // match（基线已在首见时落盘）：全包折档，源码副本同样 clean
+      h(fiber({ entry: { options: { name: '@deepseek-ai/dsh-session' } } }))
+      await vi.waitFor(() => {
+        expect(ctx.logger.info).toHaveBeenCalledWith(expect.stringContaining('auto-scan @deepseek-ai/dsh-session → clean'))
       }, { timeout: 10_000 })
     } finally {
       setBaselineDirForTest(undefined)

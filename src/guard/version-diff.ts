@@ -33,6 +33,8 @@ export interface CapabilityRecord {
   version: string
   recordedAt: number
   capabilities: CapabilityManifest
+  /** 0.5.38：能力清单规范形摘要——同版本重录时内容变异检测（旧记录无此字段，读时按清单现算）。 */
+  capabilitiesDigest?: string
 }
 
 export interface CapabilityStore {
@@ -166,9 +168,31 @@ function sha256Of(content: string): string {
   return createHash('sha256').update(content).digest('hex')
 }
 
-/** 保存存储（原子写：临时文件 + rename；目录 0700、文件 0600）。保存失败静默（下次重录）。 */
-export function saveCapabilities(store: CapabilityStore): void {
-  withVetSelfIo(() => {
+/** 能力清单规范形：对象键排序、字符串数组排序（集合语义）——同内容不同键序/数组序同摘要。 */
+function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) {
+    const items = v.map(canonicalJson)
+    if (v.every(x => typeof x === 'string')) items.sort()
+    return '[' + items.join(',') + ']'
+  }
+  if (v !== null && typeof v === 'object') {
+    const entries = Object.entries(v as Record<string, unknown>)
+      .filter(([, x]) => x !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    return '{' + entries.map(([k, x]) => JSON.stringify(k) + ':' + canonicalJson(x)).join(',') + '}'
+  }
+  return JSON.stringify(v) ?? 'null'
+}
+
+function capabilitiesDigest(m: CapabilityManifest): string {
+  return createHash('sha256').update(canonicalJson(m)).digest('hex')
+}
+
+/** 保存存储（原子写：临时文件 + rename；目录 0700、文件 0600）。
+ * 返回是否成功（0.5.38：旧实现静默吞错——磁盘满/权限时 N6 永久冷启动且无信号；
+ * 调用方据此 log 出声，行为与 saveBaseline 对齐）。 */
+export function saveCapabilities(store: CapabilityStore): boolean {
+  return withVetSelfIo(() => {
     try {
       const path = capabilitiesPath()
       try {
@@ -176,6 +200,22 @@ export function saveCapabilities(store: CapabilityStore): void {
       } catch {
         // 目录已存在
       }
+      // 0.5.38（跨进程 lost-update）：写前重读盘上记录并入本 store——load→modify→save 的
+      // 窗口里另一个 vet 进程写入的记录不再被整表覆盖吞掉（同 key 以内存侧为准）。
+      // 窗口收窄到「重读→rename」之间；进程内 pid 唯一 tmp 只防撕裂不防丢失，此为补偿。
+      try {
+        const disk = JSON.parse(readFileSync(path, 'utf8')) as { records?: Record<string, CapabilityRecord> }
+        if (disk.records !== undefined && typeof disk.records === 'object' && disk.records !== null) {
+          for (const [k, rec] of Object.entries(disk.records)) {
+            if (!(k in store.records)) store.records[k] = rec
+          }
+        }
+      } catch {
+        // 无旧文件/坏文件：按内存侧现状写
+      }
+      // 合并后按上限清理（否则 prune 删掉的记录会被盘上副本「复活」）——recordScan 的
+      // 先行 prune 与此处构成同一口径，重复调用幂等。
+      pruneCapabilities(store)
       const tmpPath = path + '.tmp.' + process.pid
       // 0.3.15（M7 归因）：落盘前盖 writer 戳，读回时据此区分「另一个 vet 进程」与「进程内篡改」
       store.writer = currentWriter()
@@ -183,8 +223,10 @@ export function saveCapabilities(store: CapabilityStore): void {
       writeTmpExclusive(tmpPath, serialized, 0o600)
       renameSync(tmpPath, path)
       writtenStoreHashes.set(path, sha256Of(serialized))
+      return true
     } catch {
-      // 静默：记录失败不阻塞插件加载
+      // 保存失败：不阻塞插件加载，但由 recordScan 出声留痕（见调用方）
+      return false
     }
   })
 }
@@ -424,7 +466,9 @@ function buildUpgradeAlarm(plugin: string, from: string, to: string, added: Mani
  * - 无版本/无清单 → no-op（不写存储）；
  * - 冷启动（无旧版）→ 只记录；exec+network 双高时附 info upgrade-cold 提示（蓝色，已聚合）；
  * - 升级（有旧版）→ 计算差分，新增敏感能力 → upgrade-diff 报警（yellow/red）；
- * - 同版本重录 → 刷新 recordedAt，不差分。
+ * - 同版本重录（0.5.38 修订）→ 内容摘要无变化只刷新 recordedAt；摘要变化（就地变异/重打包）
+ *   发 upgrade-diff(info) 并**保留旧基线不覆盖**——覆盖即污染差分基线，先行植入的能力
+ *   在下一版本永远差不出来。
  * fail-open：任何异常返回 no-op，不打扰插件加载。
  */
 export function recordScan(
@@ -469,9 +513,37 @@ export function recordScan(
         outcome = { plugin, from: prev.version, to: version, added, removed, severity: alarm?.severity ?? null, alarm }
       }
       const key = plugin + '@' + version
-      store.records[key] = { name: plugin, version, recordedAt: Date.now(), capabilities: manifest }
+      // 0.5.38（同版本内容变异）：digest 不同 = 同版本被就地改过。先前实现直接覆盖同 key
+      // 记录且不发任何信号——首个版本就地植入 exec+net 后静默，下一次升级还拿污染后的
+      // 清单当基线，新增能力永远差不出来。变异时保留旧基线、发 info 级 upgrade-diff 留痕。
+      const newDigest = capabilitiesDigest(manifest)
+      const sameKey = store.records[key]
+      let mutated = false
+      if (sameKey !== undefined && sameKey !== null && typeof sameKey === 'object') {
+        const oldDigest = typeof sameKey.capabilitiesDigest === 'string'
+          ? sameKey.capabilitiesDigest
+          : capabilitiesDigest(sameKey.capabilities)
+        if (oldDigest !== newDigest) {
+          mutated = true
+          const { added, removed } = diffManifests(sameKey.capabilities, manifest)
+          outcome = {
+            plugin, from: version, to: version, added, removed, severity: 'info',
+            alarm: {
+              kind: 'upgrade-diff', severity: 'info',
+              message: `插件 ${plugin}@${version} 同版本能力清单发生变化（疑似就地更新/重打包）——已保留旧基线不覆盖，本进程按新清单观测（N6 同版本变异，info 观察）`,
+            },
+          }
+          sameKey.recordedAt = Date.now()
+          if (sameKey.capabilitiesDigest === undefined) sameKey.capabilitiesDigest = oldDigest
+        }
+      }
+      if (!mutated) {
+        store.records[key] = { name: plugin, version, recordedAt: Date.now(), capabilities: manifest, capabilitiesDigest: newDigest }
+      }
       pruneCapabilities(store)
-      saveCapabilities(store)
+      if (!saveCapabilities(store)) {
+        console.error(`vet: 能力差分基线保存失败（${key}）——磁盘满/权限问题？升级差分基线未落盘，后续将退化为冷启动`)
+      }
       return outcome
     } catch {
       return noop

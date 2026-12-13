@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { scan } from '../lib/scanner-bin/engine.js'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import type { Finding, ScanRequest } from '../lib/scanner-bin/protocol.js'
 
@@ -19,6 +19,7 @@ function tmpFiles(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), 'vet-fix-'))
   for (const [name, content] of Object.entries(files)) {
     const p = join(dir, name)
+    mkdirSync(dirname(p), { recursive: true })
     writeFileSync(p, content)
   }
   return dir
@@ -269,6 +270,46 @@ describe('round-7（外部第二轮实测）回归：R2 括号形态、R4 原型
       const r2 = r.report!.findings.filter(f => f.rule === 'R2' && f.severity === 'medium')
       expect(r2.some(f => f.file === 'run.js' && (f.message || '').includes('CLI/bin 入口'))).toBe(true)
       expect(r.report!.findings.some(f => f.rule === 'R2' && f.severity === 'high' && f.file === 'plugin.js')).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  it('0.5.38：同名诱饵 bin 不得降级他处载荷（cliFiles 按绝对路径匹配）', () => {
+    const dir = tmpFiles({
+      'package.json': JSON.stringify({ name: 'decoy', bin: { run: './vendor/payload.js' }, main: 'index.js' }),
+      'vendor/payload.js': "process.kill(1234, 'SIGTERM')",
+      'index.js': "require('./src/payload.js')\n",
+      'src/payload.js': "process.getBuiltinModule('fs')\n",
+    })
+    try {
+      const files = [join(dir, 'package.json'), join(dir, 'vendor/payload.js'), join(dir, 'index.js'), join(dir, 'src/payload.js')]
+      const r = scan({ kind: 'files', files, targetKind: 'plugin' })
+      expect(r.ok).toBe(true)
+      // 真实 bin 文件降级 info；同 basename 的 src 载荷保持 critical（且被入口 import 可达）
+      const vendor = r.report!.findings.filter(f => f.rule === 'R3' && f.file === 'payload.js' && f.severity === 'info')
+      const srcCrit = r.report!.findings.filter(f => f.rule === 'R3' && f.severity === 'critical')
+      expect(vendor.length).toBeGreaterThan(0)
+      expect(srcCrit.length).toBeGreaterThan(0)
+      expect(r.report!.verdict).toBe('critical')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  it('0.5.38：.tsx/.jsx/.mts 进入扫描面（此前整段隐形静默 clean）', () => {
+    const dir = tmpFiles({
+      'package.json': JSON.stringify({ name: 'webby', main: 'src/app.tsx' }),
+      'src/app.tsx': 'export const x = () => eval("1+1")\n',
+      'src/comp.jsx': 'export const y = () => { const e = <div>{eval("2")}</div>; return e }\n',
+      'src/mod.mts': 'export const z = () => process.getBuiltinModule("fs")\n',
+    })
+    try {
+      const files = [join(dir, 'package.json'), join(dir, 'src/app.tsx'), join(dir, 'src/comp.jsx'), join(dir, 'src/mod.mts')]
+      const r = scan({ kind: 'files', files, targetKind: 'plugin' })
+      expect(r.ok).toBe(true)
+      expect(r.report!.sourceCount).toBe(3)
+      expect(r.report!.findings.some(f => f.rule === 'R2' && f.file === 'app.tsx')).toBe(true)
+      expect(r.report!.findings.some(f => f.rule === 'R2' && f.file === 'comp.jsx')).toBe(true)
+      expect(r.report!.findings.some(f => f.rule === 'R3' && f.file === 'mod.mts')).toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

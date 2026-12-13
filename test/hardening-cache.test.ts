@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { scan } from '../lib/scanner-bin/engine.js'
@@ -11,6 +11,20 @@ import type { ScanRequest } from '../lib/scanner-bin/protocol.js'
 
 const FIX = join(import.meta.dirname, 'fixtures')
 const secretFixture = join(FIX, 'secret-in-plugin.fixture.js')
+
+/** 符号链接能力探针：Windows 无开发者模式/非管理员时 symlinkSync 抛 EPERM——
+ * 该环境无法物化「预置 symlink」场景，跳过对应用例（POSIX 与具备权限的 Windows 照常执行）。 */
+const canSymlink = ((): boolean => {
+  const d = mkdtempSync(join(tmpdir(), 'vet-symprobe-'))
+  try {
+    symlinkSync(join(d, 'a'), join(d, 'b'))
+    return true
+  } catch {
+    return false
+  } finally {
+    rmSync(d, { recursive: true, force: true })
+  }
+})()
 
 describe('0.1.16 加固——缓存反投毒与 env 快照（C3）', () => {
   describe('缓存 nonce 校验', () => {
@@ -58,6 +72,58 @@ describe('0.1.16 加固——缓存反投毒与 env 快照（C3）', () => {
           expect(raw.nonce).toBe('B')
         }
       } finally { rmSync(dir, { recursive: true, force: true }) }
+    })
+  })
+
+  describe('0.5.38：条目一致性与 symlink 硬化', () => {
+    const entryName = (key: string): string => key.replace(/[:]/g, '_') + '.json'
+    const cleanReport = { engine: ENGINE_VERSION, sourceCount: 1, findings: [], staticScore: 100, verdict: 'clean' as const }
+
+    it('伪造条目 verdict 与 findings 不一致（critical 却 clean）→ 拒读', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'vet-cacheforge-'))
+      try {
+        const key = cacheKey([{ path: secretFixture, content: readFileSync(secretFixture, 'utf8') }], undefined, { runtime: 'host' })
+        const forged = {
+          report: {
+            ...cleanReport,
+            findings: [{ rule: 'R3', severity: 'critical', confidence: 'certain', message: 'x', evidence: '' }],
+          },
+        }
+        writeFileSync(join(dir, entryName(key)), JSON.stringify(forged))
+        expect(readCached(key, dir)).toBeUndefined()
+      } finally { rmSync(dir, { recursive: true, force: true }) }
+    })
+
+    it('伪造条目 severity 不在枚举内 → 拒读', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'vet-cacheenum-'))
+      try {
+        const key = cacheKey([{ path: secretFixture, content: readFileSync(secretFixture, 'utf8') }], undefined, { runtime: 'host' })
+        const forged = {
+          report: {
+            ...cleanReport,
+            findings: [{ rule: 'R3', severity: 'huge', confidence: 'certain', message: 'x', evidence: '' }],
+          },
+        }
+        writeFileSync(join(dir, entryName(key)), JSON.stringify(forged))
+        expect(readCached(key, dir)).toBeUndefined()
+      } finally { rmSync(dir, { recursive: true, force: true }) }
+    })
+
+    it.skipIf(!canSymlink)('条目预置为 symlink → writeCached 不穿透（rename 替换链接本身），受害文件不动而缓存可用', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'vet-cachesym-'))
+      const victimDir = mkdtempSync(join(tmpdir(), 'vet-cachevictim-'))
+      try {
+        const victim = join(victimDir, 'victim.txt')
+        writeFileSync(victim, 'keep-me')
+        const key = cacheKey([{ path: secretFixture, content: readFileSync(secretFixture, 'utf8') }], undefined, { runtime: 'host' })
+        symlinkSync(victim, join(dir, entryName(key)))
+        writeCached(key, cleanReport as never, dir)
+        expect(readFileSync(victim, 'utf8')).toBe('keep-me')
+        expect(readCached(key, dir)?.verdict).toBe('clean')
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+        rmSync(victimDir, { recursive: true, force: true })
+      }
     })
   })
 

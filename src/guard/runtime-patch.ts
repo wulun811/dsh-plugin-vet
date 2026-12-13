@@ -346,7 +346,16 @@ export function patchNetworkModule(
           })
         }
       }
-      const result = (fn as (...a: unknown[]) => unknown).apply(this, args)
+      // 0.5.38：工厂 connect/createConnection 内部会调 Socket.prototype.connect——深度计数
+      // 让原型层挂钩（new net.Socket 直连形态）在这期间静默（工厂已按模块口径报过，不双报）。
+      const isFactoryConnect = opName === 'connect' || opName === 'createConnection'
+      let result: unknown
+      if (isFactoryConnect) netFactoryCallDepth++
+      try {
+        result = (fn as (...a: unknown[]) => unknown).apply(this, args)
+      } finally {
+        if (isFactoryConnect) netFactoryCallDepth--
+      }
       if (observe !== undefined && !isRootIndexing() && !isVetSelfIo()) {
         const target = extractNetworkTarget(args)
         if (target !== null && isTrackedNetHost(target.hostname, cfg)) {
@@ -407,6 +416,10 @@ export function patchNetworkModule(
  */
 const SOCKET_WRITE_HOOKED = Symbol('vet.net.socket.write')
 const SOCKET_SEEN = Symbol('vet.net.socket.seen')
+const SOCKET_TARGET = Symbol('vet.net.socket.target')
+/** 工厂 connect/createConnection 调用中（netFactoryCallDepth>0）的 Socket.prototype.connect
+ * 不重复报警——工厂包装已按模块口径报过一次（0.5.38）。 */
+let netFactoryCallDepth = 0
 export function patchNetSocketPrototype(
   mod: Record<string, unknown>,
   cfg: HookConfig,
@@ -416,28 +429,51 @@ export function patchNetSocketPrototype(
   canaryScan?: (hint: string | undefined, text: string, where: 'url' | 'body') => void,
 ): () => void {
   type SymRecord = Record<symbol, unknown>
-  const proto = (mod.Socket as { prototype?: SymRecord & { write?: unknown } } | undefined)?.prototype
+  const proto = (mod.Socket as { prototype?: SymRecord & { write?: unknown; connect?: unknown; end?: unknown } } | undefined)?.prototype
   if (proto === undefined || typeof proto.write !== 'function') return () => {}
   if (proto[SOCKET_WRITE_HOOKED] === true) return () => {}
   proto[SOCKET_WRITE_HOOKED] = true
   const originalWrite = proto.write as (...a: unknown[]) => unknown
+  const originalConnect = typeof proto.connect === 'function' ? proto.connect as (...a: unknown[]) => unknown : undefined
+  const originalEnd = typeof proto.end === 'function' ? proto.end as (...a: unknown[]) => unknown : undefined
+  type SocketLike = { _httpMessage?: unknown; remoteAddress?: unknown; remotePort?: unknown } & SymRecord
+  const reportOnce = (socket: SocketLike, host: string, port: number | undefined): string | undefined => {
+    socket[SOCKET_SEEN] = true
+    const hint = pluginFromStack(new Error().stack ?? undefined, rootIndex())
+    const target = port !== undefined ? `${host}:${port}` : host
+    const alarm = classifyNetworkOp('net', 'connect', [{ host, port }], cfg)
+    if (alarm !== null && (hint === undefined || !isOfficialTrusted(hint))) {
+      sink({ ...alarm, message: alarm.message + '（new net.Socket 形态）', pluginHint: hint })
+    }
+    if (observe !== undefined && isTrackedNetHost(host, cfg)) observe({ plugin: hint, module: 'net', op: 'write', hostname: host, bytes: 0 })
+    if (canaryScan !== undefined) canaryScan(hint, target, 'url')
+    return hint
+  }
+  // 0.5.38：主机解析——remoteAddress（连接就绪后）优先，connect 实参存档兜底（未就绪首写）。
+  const resolveSocketHost = (socket: SocketLike): { host: string; port: number | undefined } => {
+    const ra = typeof socket.remoteAddress === 'string' ? socket.remoteAddress : ''
+    const rp = typeof socket.remotePort === 'number' ? socket.remotePort : undefined
+    const t = socket[SOCKET_TARGET] as { hostname: string; port?: number } | undefined
+    return { host: ra !== '' ? ra : (t?.hostname ?? ''), port: rp ?? t?.port }
+  }
+  const bodyCanary = (hint: string | undefined, chunk: unknown): void => {
+    if (canaryScan === undefined) return
+    let text = ''
+    if (typeof chunk === 'string') text = chunk
+    else if (chunk instanceof Uint8Array) text = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('utf8')
+    if (text !== '') canaryScan(hint, text.slice(0, 65536), 'body')
+  }
   proto.write = function (this: unknown, chunk: unknown, ...rest: unknown[]): unknown {
-    const socket = this as { _httpMessage?: unknown; remoteAddress?: unknown; remotePort?: unknown } & SymRecord
+    const socket = this as SocketLike
     try {
       if (!isRootIndexing() && !isVetSelfIo() && socket !== null && typeof socket === 'object'
         && socket._httpMessage === undefined && socket[SOCKET_SEEN] !== true) {
-        socket[SOCKET_SEEN] = true
-        const host = typeof socket.remoteAddress === 'string' ? socket.remoteAddress : ''
-        const port = typeof socket.remotePort === 'number' ? socket.remotePort : undefined
+        // 0.5.38：主机取不到（connect 未就绪、remoteAddress 未填充）时**不烧 one-shot**——
+        // 旧实现先置 SOCKET_SEEN 再判空首写，常见 write-before-callback 形态把整条观测关掉。
+        const { host, port } = resolveSocketHost(socket)
         if (host !== '') {
-          const hint = pluginFromStack(new Error().stack ?? undefined, rootIndex())
-          const target = port !== undefined ? `${host}:${port}` : host
-          const alarm = classifyNetworkOp('net', 'connect', [{ host, port }], cfg)
-          if (alarm !== null && (hint === undefined || !isOfficialTrusted(hint))) {
-            sink({ ...alarm, message: alarm.message + '（new net.Socket 形态）', pluginHint: hint })
-          }
-          if (observe !== undefined && isTrackedNetHost(host, cfg)) observe({ plugin: hint, module: 'net', op: 'write', hostname: host, bytes: 0 })
-          if (canaryScan !== undefined) canaryScan(hint, target, 'url')
+          const hint = reportOnce(socket, host, port)
+          bodyCanary(hint, chunk)
         }
       }
     } catch {
@@ -445,8 +481,51 @@ export function patchNetSocketPrototype(
     }
     return originalWrite.apply(this, [chunk, ...rest])
   }
+  // 0.5.38：connect 本身挂钩——只连不写（含仅 end 收尾）此前完全静默（round-26 只修了 write 面）。
+  if (originalConnect !== undefined) {
+    proto.connect = function (this: unknown, ...args: unknown[]): unknown {
+      const socket = this as SocketLike
+      try {
+        if (socket !== null && typeof socket === 'object') {
+          const t = extractNetworkTarget(args)
+          if (t !== null) socket[SOCKET_TARGET] = { hostname: t.hostname, port: t.port }
+          if (!isRootIndexing() && !isVetSelfIo() && socket._httpMessage === undefined && socket[SOCKET_SEEN] !== true) {
+            if (netFactoryCallDepth > 0) {
+              socket[SOCKET_SEEN] = true // 工厂路径已报，原型层只存档目标
+            } else if (t !== null) {
+              reportOnce(socket, t.hostname, t.port)
+            }
+          }
+        }
+      } catch {
+        // 观测失败绝不影响真实连接
+      }
+      return originalConnect.apply(this, args)
+    }
+  }
+  // 0.5.38：end(chunk) 发送形态——未见过的 socket 用 end 直发数据同样补报一次（body 进金丝雀）。
+  if (originalEnd !== undefined) {
+    proto.end = function (this: unknown, chunk: unknown, ...rest: unknown[]): unknown {
+      const socket = this as SocketLike
+      try {
+        if (!isRootIndexing() && !isVetSelfIo() && socket !== null && typeof socket === 'object'
+          && socket._httpMessage === undefined && socket[SOCKET_SEEN] !== true) {
+          const { host, port } = resolveSocketHost(socket)
+          if (host !== '') {
+            const hint = reportOnce(socket, host, port)
+            bodyCanary(hint, chunk)
+          }
+        }
+      } catch {
+        // 观测失败绝不影响真实发送
+      }
+      return originalEnd.apply(this, [chunk, ...rest])
+    }
+  }
   return () => {
     proto.write = originalWrite
+    if (originalConnect !== undefined) proto.connect = originalConnect
+    if (originalEnd !== undefined) proto.end = originalEnd
     delete proto[SOCKET_WRITE_HOOKED]
   }
 }

@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import type { Finding, RuleContext } from '../protocol.js'
-import { walk, numberyValue, stringyValue, lineOf } from '../ast.js'
+import { walk, numberyValue, stringyValue, lineOf, isCliEntryFile } from '../ast.js'
 import { moduleBindings } from '../capability.js'
 
 /**
@@ -597,7 +597,7 @@ export function run(sf: ts.SourceFile, _ctx: RuleContext): Finding[] {
       // generic（通用/官方代码，含 minified bundle）：死循环是风险提示 → medium；
       // bin 入口文件（round-7：CLI 脚本独立运行，忙等是应用自身问题）同样 medium；
       // DSH 插件包（plugin）保持 high（插件死循环是 DoS 逃逸面）
-      const generic = _ctx.request.targetKind === 'generic' || _ctx.cliFiles?.has(sf.fileName) === true
+      const generic = _ctx.request.targetKind === 'generic' || isCliEntryFile(_ctx)
       found.push({
         rule: 'R9',
         severity: generic ? 'medium' : 'high',

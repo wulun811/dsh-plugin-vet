@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import type { Finding, RuleContext, Severity } from '../protocol.js'
-import { walk, isShadowed, isShadowedForStringy, lineOf } from '../ast.js'
+import { walk, isShadowed, isShadowedForStringy, lineOf, isCliEntryFile } from '../ast.js'
 
 const CRITICAL_MEMBERS = new Set(['getBuiltinModule', 'mainModule', 'module', 'exit', 'reallyExit'])
 /** round-5（实测评估）：信号处理器内的 process.exit 是优雅退出（MCP server 等常驻插件
@@ -172,7 +172,7 @@ function destructuredProcessMembers(sf: ts.SourceFile): Map<string, string> {
 
 export function run(sf: ts.SourceFile, ctx: RuleContext): Finding[] {
   const found: Finding[] = []
-  const cliEntryOf = (): boolean => ctx.cliFiles !== undefined && ctx.cliFiles.has(sf.fileName)
+  const cliEntryOf = (): boolean => isCliEntryFile(ctx)
   /** 形态降级（与主遍历同口径；抽取共用避免新形态漏降级）。
    * 0.3.9（审查修复）：appShape（仅声明 bin）不再对**全包所有文件**降级——元数据自证即可
    * 系统性压 verdict（恶意包声明任一 bin、把载荷命名成任意 js，R3 对全部逃逸链失明）；收窄
@@ -325,7 +325,7 @@ export function run(sf: ts.SourceFile, ctx: RuleContext): Finding[] {
     // info 不进 verdict。三类形态：generic 包（PLAN §14.3 边界落地）、bin 入口文件
     // （CLI 脚本永远独立运行）、应用型 CLI 入口（0.3.9 收窄——见 degrade 注释：appShape
     // 不再对全包所有文件降级，元数据自证不可系统性压低 verdict）。
-    const cliEntry = ctx.cliFiles !== undefined && ctx.cliFiles.has(sf.fileName)
+    const cliEntry = isCliEntryFile(ctx)
     const testOrCi = isTestOnlyFile(ctx.filePath ?? sf.fileName, ctx.entryFiles)
     if (severity !== 'info' && (ctx.request.targetKind === 'generic' || cliEntry || testOrCi
       || (ctx.appShape === true && cliEntry))) {

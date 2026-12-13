@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import type { Finding, RuleContext, Severity, Confidence } from '../protocol.js'
-import { walk, stringyValue, lineOf, isShadowed } from '../ast.js'
+import { walk, stringyValue, lineOf, isShadowed, isCliEntryFile } from '../ast.js'
 import { tryDecodeLiteral } from '../decode.js'
 // 逃逸字符串特征与 R1 单源共用（round-22：两侧正则必须一致——KEEP IN SYNC 由
 // 导入关系保证，禁止在此再定义副本）。
@@ -28,7 +28,7 @@ export function run(sf: ts.SourceFile, ctx: RuleContext): Finding[] {
     // targetKind='generic'（非 DSH 插件包/官方运行时）或 bin 入口文件（round-7，P4c：
     // bin 脚本永远独立运行，spawnSync/require(child_process) 是标准 CLI 写法）：
     // 动态执行是功能面，降级为能力触达面 medium，不进 verdict
-    const cliEntry = ctx.cliFiles !== undefined && ctx.cliFiles.has(sf.fileName)
+    const cliEntry = isCliEntryFile(ctx)
     if ((ctx.request.targetKind === 'generic' || cliEntry) && (severity === 'critical' || severity === 'high')) {
       severity = 'medium'
       message = (ctx.request.targetKind === 'generic' ? '能力触达面（非 DSH 插件包）：' : 'CLI/bin 入口（按通用代码判定）：') + message

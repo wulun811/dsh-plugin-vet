@@ -118,6 +118,54 @@ describe('runGate', () => {
     expect(result.blocked).toBe(false)
   })
 
+  it('0.5.38: deny mode + clean verdict 但含 R8 覆盖缺口（未审文件）→ blocked=true', async () => {
+    const mockResponse: ScanResponse = {
+      ok: true,
+      report: {
+        engine: 'test',
+        sourceCount: 1,
+        findings: [
+          { rule: 'R8', severity: 'info', confidence: 'heuristic', message: '扫描超时/文件过大跳过（R8-scan-skipped）', evidence: '', file: 'huge.js' },
+        ],
+        staticScore: 100,
+        verdict: 'clean',
+      },
+    }
+    mockScan.mockResolvedValue(mockResponse)
+
+    const result = await runGate({
+      packagePath: testDir,
+      mode: 'deny',
+      denyOn: 'critical',
+    })
+
+    // verdict clean 只代表已扫部分；存在未审文件时 deny 按不可判定 fail-closed
+    expect(result.blocked).toBe(true)
+  })
+
+  it('0.5.38: report mode + R8 覆盖缺口 → blocked=false（report 无拦截授权）', async () => {
+    const mockResponse: ScanResponse = {
+      ok: true,
+      report: {
+        engine: 'test',
+        sourceCount: 1,
+        findings: [
+          { rule: 'R8', severity: 'info', confidence: 'heuristic', message: '文件处理异常跳过（R8-rule-error）', evidence: '', file: 'boom.js' },
+        ],
+        staticScore: 100,
+        verdict: 'clean',
+      },
+    }
+    mockScan.mockResolvedValue(mockResponse)
+
+    const result = await runGate({
+      packagePath: testDir,
+      mode: 'report',
+    })
+
+    expect(result.blocked).toBe(false)
+  })
+
   it('deny mode + suspicious verdict + denyOn=critical → blocked=false', async () => {
     const mockResponse: ScanResponse = {
       ok: true,

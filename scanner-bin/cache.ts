@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ENGINE_VERSION } from './protocol.js'
+import { computeScore, computeVerdict } from './score.js'
 import type { ScanReport } from './protocol.js'
 
 export interface CachedFile {
@@ -23,6 +24,8 @@ export function cacheDirFor(requestDir?: string): string {
 }
 
 const VERDICTS = new Set(['critical', 'suspicious', 'clean'])
+const SEVERITIES = new Set(['critical', 'high', 'medium', 'info'])
+const CONFIDENCES = new Set(['certain', 'likely', 'heuristic'])
 
 /**
  * N1（round-9）：capabilities 形状校验——report 若带 capabilities，必须是
@@ -68,8 +71,16 @@ function validReport(report: unknown): report is ScanReport {
   for (const f of r.findings) {
     if (typeof f !== 'object' || f === null) return false
     const ff = f as Record<string, unknown>
-    if (typeof ff.rule !== 'string' || typeof ff.severity !== 'string' || typeof ff.message !== 'string' || typeof ff.confidence !== 'string') return false
+    // 0.5.38：枚举值域 + evidence 类型此前只验 typeof string——伪造条目写 severity:'huge'
+    // 或 verdict:'clean' 配 critical findings 均能穿过形状校验（宿主路径有 nonce 兜底，
+    // 直调引擎无 nonce 时整条防线只剩这层形状）。一并验 verdict/score 与 findings 的一致性。
+    if (typeof ff.rule !== 'string' || typeof ff.severity !== 'string' || !SEVERITIES.has(ff.severity)
+      || typeof ff.message !== 'string' || typeof ff.confidence !== 'string' || !CONFIDENCES.has(ff.confidence)) return false
+    if (ff.evidence !== undefined && typeof ff.evidence !== 'string') return false
+    if (ff.file !== undefined && typeof ff.file !== 'string') return false
   }
+  if (computeVerdict(r.findings as ScanReport['findings']) !== r.verdict) return false
+  if (computeScore(r.findings as ScanReport['findings']) !== r.staticScore) return false
   // N1：capabilities 可选但形状必须校验
   if (r.capabilities !== undefined && !validCapabilities(r.capabilities)) return false
   return true
@@ -86,7 +97,7 @@ function validReport(report: unknown): report is ScanReport {
 export function cacheKey(
   files: Iterable<CachedFile>,
   rules: Record<string, boolean> | undefined,
-  context: { targetKind?: 'plugin' | 'generic'; runtime?: string; scanBasis?: 'git' | 'npm'; deps?: string; surface?: { configFiles?: boolean; instructionFiles?: boolean }; officialFamily?: boolean; dshVersion?: string } = {},
+  context: { targetKind?: 'plugin' | 'generic'; runtime?: string; scanBasis?: 'git' | 'npm'; deps?: string; surface?: { configFiles?: boolean; instructionFiles?: boolean }; officialFamily?: boolean; officialFoldScope?: 'full' | 'artifacts'; dshVersion?: string } = {},
 ): string {
   // round-15 review：哈希改为增量 update + 每段长度前缀——
   // 1) 旧实现先 map+join 出整条 body（全量文件内容的第二份拷贝）再整体 update，
@@ -117,7 +128,9 @@ export function cacheKey(
   const targetKind = context.targetKind === 'generic' ? 'generic' : ''
   // 0.5.24：`dshVersion` 改变 R12 需求闸门的判定（同一个包在不同 DSH 上结论不同）→ 必须入 key，
   // 否则升级后仍会命中旧版本的结论。代价是每次 DSH 升级全量重扫一次——那正是应该重扫的时刻。
-  const ctx = `tk:${targetKind}|rt:${context.runtime ?? ''}|sb:${context.scanBasis ?? ''}|deps:${context.deps ?? ''}|of:${context.officialFamily === true ? 1 : 0}|dv:${context.dshVersion ?? ''}|${surface}`
+  // 0.5.38：officialFoldScope 改变所折文件集（artifacts-only vs 全包）→ 必须入 key，
+  // 否则 first-seen 的 artifacts 档报告会被 match 的全包折档请求命中（反之亦然）。
+  const ctx = `tk:${targetKind}|rt:${context.runtime ?? ''}|sb:${context.scanBasis ?? ''}|deps:${context.deps ?? ''}|of:${context.officialFamily === true ? 1 : 0}|ofs:${context.officialFamily === true && context.officialFoldScope === 'artifacts' ? 1 : 0}|dv:${context.dshVersion ?? ''}|${surface}`
   h.update(`${ENGINE_VERSION}|${ctx}|${JSON.stringify(rules ?? {})}|`)
   return 'sha256:' + h.digest('hex')
 }
@@ -147,9 +160,36 @@ export function readCached(key: string, dir?: string, nonce?: string): ScanRepor
 export function writeCached(key: string, report: ScanReport, dir?: string, nonce?: string): void {
   try {
     const cacheRoot = cacheDirFor(dir)
+    // 0.5.38（MEDIUM-6）：默认回退共享 tmpdir 时，另一低权用户可抢先建好目录并在其中
+    // 预置 <key>.json → symlink 到受害文件（如 ~/.npmrc）；旧实现 mkdirSync(mode) 对已存在
+    // 目录无效、writeFileSync 直写会穿过去。现在：目录必须是「非 symlink 且属主为当前用户」
+    // （0700 不符即拒写），条目经同目录随机临时文件（'wx' 排他）+ rename 落盘——rename
+    // 替换的是 symlink 本身而非其目标，预置条目无法把写入引到别处；读侧跟随 symlink 读到
+    // 的伪造报告由 nonce + validReport 一致性校验挡下。
+    try {
+      const st = lstatSync(cacheRoot)
+      if (st.isSymbolicLink() || !st.isDirectory()) return
+      // Windows 兼容：win32 不实现 POSIX 属主/模式位（目录恒报 0777、无 getuid），
+      // 若照搬 0700 校验会把缓存写入整体拒掉。属主/权限检查只在有 getuid 的平台成立；
+      // win32 侧保留上面的「非 symlink + 是目录」两项（ACL 由系统默认继承）。
+      if (typeof process.getuid === 'function') {
+        if (st.uid !== process.getuid()) return
+        if ((st.mode & 0o777) !== 0o700) return
+      }
+    } catch {
+      // 目录不存在 → 下面创建；其它错误（权限等）→ 创建时一并失败被外层吞掉
+    }
     mkdirSync(cacheRoot, { recursive: true, mode: 0o700 })
-    // 防本地其他用户读扫描报告/伪造缓存（F26）：文件 0600
-    writeFileSync(join(cacheRoot, cacheEntryFile(key)), JSON.stringify({ report, ts: Date.now(), nonce: nonce ?? '' }), { mode: 0o600 })
+    const target = join(cacheRoot, cacheEntryFile(key))
+    const tmp = join(cacheRoot, `.write-${process.pid}-${randomBytes(6).toString('hex')}.tmp`)
+    try {
+      // 防本地其他用户读扫描报告/伪造缓存（F26）：文件 0600；wx 排他拒绝预置同名文件
+      writeFileSync(tmp, JSON.stringify({ report, ts: Date.now(), nonce: nonce ?? '' }), { mode: 0o600, flag: 'wx' })
+      renameSync(tmp, target)
+    } catch (err) {
+      try { unlinkSync(tmp) } catch { /* 已被 rename 或本就不存在 */ }
+      throw err
+    }
   } catch {
     // cache must never fail a scan
   }

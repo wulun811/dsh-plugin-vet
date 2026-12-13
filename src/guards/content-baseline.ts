@@ -213,7 +213,13 @@ export function recordBaseline(
 ): void {
   const key = `${name}@${version}`
   store.records[key] = { name, version, hash, recordedAt: Date.now() }
+  baselineDirtyKeys.add(key)
 }
+
+/** 本进程自加载/缓存建立以来改动过的基线键（saveBaseline 合并时的归属判据：
+ * 键在集内 = 本进程刚写入的新鲜状态，内存全胜，不被盘上旧快照覆盖/OR 复活；
+ * 键不在集内 = 陈旧快照，盘上更新（suspected 置位）经 OR 合并保留粘滞）。 */
+const baselineDirtyKeys = new Set<string>()
 
 /**
  * 0.3.5（M2 审查加固）：设置/清除基线的 registry 疑标（suspected）。
@@ -226,6 +232,7 @@ export function setRecordSuspected(name: string, version: string, suspected: boo
   const record = store.records[key]
   if (record === undefined) return true // 记录不存在（并发窗口）：无可标记，视同成功
   record.suspected = suspected
+  baselineDirtyKeys.add(key)
   const saved = saveBaseline(store)
   if (saved) refreshBaseline()
   return saved
@@ -291,6 +298,25 @@ export function saveBaseline(store: BaselineStore): boolean {
         // 目录已存在
       }
 
+      // 0.5.38（跨进程 lost-update）：模块级缓存 baselineCache 永不重读——长命进程拿陈旧
+      // store 全量覆盖可冲掉别进程较新基线。写前重读盘上记录并集：盘上有而内存无的补回；
+      // 同 key 内存优先，但 suspected 取 OR 粘滞（一进程已坐实的疑标不许另一进程的陈旧
+      // 快照洗掉）。窗口收窄到「重读→rename」之间。
+      try {
+        const disk = JSON.parse(readFileSync(path, 'utf8')) as { records?: Record<string, BaselineRecord> }
+        if (disk.records !== undefined && typeof disk.records === 'object' && disk.records !== null) {
+          for (const [k, rec] of Object.entries(disk.records)) {
+            const mem = store.records[k]
+            if (mem === undefined) store.records[k] = rec
+            // 本进程刚改过的键（脏键）内存全胜——否则「显式清疑标」会被盘上未落盘前的旧
+            // 快照 OR 复活（reconcileMismatch 的清标路径会被此合并吞掉）。
+            else if (!baselineDirtyKeys.has(k) && rec.suspected === true && mem.suspected !== true) mem.suspected = true
+          }
+        }
+      } catch {
+        // 无旧文件/坏文件：按内存侧现状写
+      }
+
       // 原子写：临时文件 + rename（round-16 SEC-5：tmp 排他 'wx'，拒绝预置符号链接盲写）
       const tmpPath = path + '.tmp.' + process.pid
       // 0.3.15（M7 归因）：落盘前盖 writer 戳，读回时据此区分「另一个 vet 进程」与「进程内篡改」
@@ -299,6 +325,8 @@ export function saveBaseline(store: BaselineStore): boolean {
       writeTmpExclusive(tmpPath, serialized, 0o600)
       renameSync(tmpPath, path)
       writtenBaselineHashes.set(path, hashOf(serialized))
+      // 落盘成功后脏键与盘面一致，清集（后续合并再读到的盘面已含本次写入）。
+      baselineDirtyKeys.clear()
       return true
     } catch {
       // 保存失败：返回 false，由调用方告警（不再静默）
@@ -319,4 +347,5 @@ export function getBaseline(): BaselineStore {
 /** 刷新基线缓存。 */
 export function refreshBaseline(): void {
   baselineCache = loadBaseline()
+  baselineDirtyKeys.clear()
 }

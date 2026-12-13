@@ -40,7 +40,7 @@ README):
    - `requireAudit` skips the audit-archive gate for names under `@deepseek-ai/`. Those packages still have the
      hash baseline as a backstop; requiring an audit record for each official update is pure overhead.
 
-4. **The `/vet` control-plane routes carry no authentication of their own.** This is a statement about where the
+5. **The `/vet` control-plane routes carry no authentication of their own.** This is a statement about where the
    boundary sits, not a claim that it does not exist:
 
    - **Authentication is the gateway's job, and it is upstream.** In DSH the plugin-registered routes are served
@@ -75,6 +75,21 @@ README):
      tier. What they cannot do is rewrite history: dismissals never delete alarms, and every state change is
      recorded. The panel is a local control surface, not a remotely-authorized one — this is the honest trade,
      and it is written down rather than implied by a green badge.
+
+6. **Official packages pass by default** (decided 2026-12-13): when a package's name is in the official
+   catalog *and* its bytes are trusted (first-seen, `match`, or a `mismatch` whose hash is listed in
+   `acknowledged-package-hashes`), its `critical`/`high` findings fold to `info` whatever the file kind —
+   shipped `src/*.ts` and subprocess entries included. The scanner answers "what can this code do", not "is
+   this package trustworthy"; identity and integrity belong to the hash/registry layer above it. Without the
+   fold, one body of code got two verdicts depending on which copy the package shipped — DSH 0.3.0's
+   `dsh-exec-host` reported `info` for `lib/daemon-entry.js` and `critical` for the same file under `src/`,
+   purely because its daemon entry calls `process.exit`. Third-party packages keep full severity, and an
+   undeclared byte `mismatch` still scans strictly. **First-seen narrowing (0.5.38)**: a first-seen
+   package's baseline is its own hash — circular evidence with no registry backing — so on first sight
+   only artifact files fold (`officialFoldScope='artifacts'`) and authored source keeps strict tiers until
+   a `match` (or registry verification) establishes the bytes; a `suspected` record (registry-confirmed
+   mismatch) never folds. Forged official names therefore still turn red in their own source on first load,
+   while the genuine-upgrade path (mostly artifact noise) is unchanged.
 
 ## Install-time code execution
 

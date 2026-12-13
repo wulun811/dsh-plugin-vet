@@ -131,16 +131,21 @@ describe('scan-fail 档位（0.3.14）：官方家族 info / 第三方 yellow', 
     expect(snap.level).toBe('yellow')
   })
 
-  it('deny 模式：官方家族扫描失败不拦截（不抛错、不 dispose）', () => {
+  it('0.5.38 deny 模式：官方 first-seen 扫描失败 fail-closed 拦截；match 后不拦截（scan-fail 仍 info）', () => {
     const profile = makeProfile(OFFICIAL)
     profiles.push(profile)
     const status = new VetStatus()
     const ctx = new FakeCtx()
     ctx.baseUrl = profile
     installInternalPluginGuard(ctx as never, cfg({ mode: 'deny' }), status)
+    // first-seen 无注册表背书 → 不再豁免 deny：扫描失败 = 无判定 → fail-closed
     const f = fiber(OFFICIAL)
-    expect(() => ctx.handlers.get('internal/plugin')![0](f)).not.toThrow()
-    expect(f.dispose).not.toHaveBeenCalled()
+    expect(() => ctx.handlers.get('internal/plugin')![0](f)).toThrow(/fail-closed/)
+    expect(f.dispose).toHaveBeenCalled()
+    // match（首见时基线已落盘）：豁免恢复，scan-fail 仍只记 info 观察
+    const f2 = fiber(OFFICIAL)
+    expect(() => ctx.handlers.get('internal/plugin')![0](f2)).not.toThrow()
+    expect(f2.dispose).not.toHaveBeenCalled()
     expect(status.snapshot().alarms.find(a => a.kind === 'scan-fail')?.severity).toBe('info')
   })
 

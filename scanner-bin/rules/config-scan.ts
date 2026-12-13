@@ -33,9 +33,10 @@ export function isRootConfigName(name: string): boolean {
   return /^(cordis|plugin)\.ya?ml$/i.test(name) || /\.patch\.ya?ml$/i.test(name)
 }
 
-/** 单文件表达式上限（防 DoS，N2 同款纪律）。 */
-const MAX_EXPR = 64
-const MAX_EXPR_BYTES = 8 * 1024
+/** 单文件表达式扫描上限（防 DoS，N2 同款纪律）。0.5.38：旧值 64 且「到上限整体停扫、
+ * 单条 8KB 截断后才判」可被填充绕过组合判定（前置 64 条无害表达式、危险动词放进 8KB 后）。
+ * 上限抬到 512 且只限扫描条数（判定面不截断单条文本）；超限留明示 finding，不再静默。 */
+const MAX_EXPR = 512
 const MAX_CONT_LINES = 6
 const MAX_FINDINGS_PER_FILE = 16
 
@@ -149,11 +150,13 @@ function bracketDelta(line: string): number {
   return d
 }
 
-/** 提取全部 !!js 表达式文本（只取文本，绝不求值）。 */
-function extractJsExpressions(content: string): JsExpr[] {
+/** 提取全部 !!js 表达式文本（只取文本，绝不求值）。返回 { list, truncated }：
+ * truncated = 表达式总数超过 MAX_EXPR、尾部未扫描（调用方据此留明示 finding）。 */
+function extractJsExpressions(content: string): { list: JsExpr[]; truncated: boolean } {
   const out: JsExpr[] = []
   const lines = content.split(/\r?\n/)
-  for (let i = 0; i < lines.length && out.length < MAX_EXPR; i++) {
+  let truncated = false
+  for (let i = 0; i < lines.length; i++) {
     const stripped = stripComment(lines[i])
     const tag = findJsTagIndex(stripped)
     if (tag === -1) continue
@@ -168,10 +171,10 @@ function extractJsExpressions(content: string): JsExpr[] {
     }
     expr = expr.trim()
     if (expr === '') continue
-    if (expr.length > MAX_EXPR_BYTES) expr = expr.slice(0, MAX_EXPR_BYTES)
+    if (out.length >= MAX_EXPR) { truncated = true; continue }
     out.push({ text: expr, line: i + 1 })
   }
-  return out
+  return { list: out, truncated }
 }
 
 /** base64/hex 窄解码（N2 同款上限：单串 ≤4KB）。返回还原的文本。 */
@@ -237,7 +240,7 @@ export function runConfigScan(text: string, name: string, file?: string, targetK
     })
   }
 
-  const exprs = extractJsExpressions(text)
+  const { list: exprs, truncated } = extractJsExpressions(text)
   if (exprs.length === 0) return findings
   // 存在性观测（确定性：tag 存在 = 该配置含代码）
   push({
@@ -247,6 +250,16 @@ export function runConfigScan(text: string, name: string, file?: string, targetK
     evidence: '!!js ×' + exprs.length,
     line: exprs[0].line,
   })
+  if (truncated) {
+    // 0.5.38：超上限未全扫必须显式——静默半扫会让「前 N 条都干净」冒充全文件干净。
+    push({
+      severity: 'info',
+      confidence: 'certain',
+      message: `!!js 表达式超过 ${MAX_EXPR} 条上限未全扫（尾部表达式未参与组合判定）——配置面部分未审`,
+      evidence: '!!js ×>' + MAX_EXPR,
+      line: exprs[0].line,
+    })
+  }
 
   const genericDowngrade = targetKind === 'generic'
   for (const expr of exprs) {

@@ -37,8 +37,22 @@ export async function queryOsv(name: string, options: OsvQueryOptions & { versio
       signal: controller.signal,
     })
     if (!res.ok) throw new Error('osv http ' + res.status)
-    const body = (await res.json()) as {
+    // 0.5.38：响应体字节上限——旧实现直接 res.json() 无界读入（与 registry-verify 双重上限
+    // 的纪律不一致）；恶意/被劫持的 api.osv.dev 可在超时窗口内把扫描子进程内存打满。
+    // 1MB 远超 OSV 单包查询体量（失败即按无结果降级，与既有网络失败口径一致）。
+    const MAX_OSV_BYTES = 1024 * 1024
+    const cl = typeof res.headers?.get === 'function' ? Number(res.headers.get('content-length') ?? '') : NaN
+    if (Number.isFinite(cl) && cl > MAX_OSV_BYTES) throw new Error('osv response too large')
+    let body: {
       vulns?: { id?: string; aliases?: string[]; summary?: string }[]
+    }
+    if (typeof res.arrayBuffer === 'function') {
+      const buf = await res.arrayBuffer()
+      if (buf.byteLength > MAX_OSV_BYTES) throw new Error('osv response too large')
+      body = JSON.parse(new TextDecoder().decode(buf)) as typeof body
+    } else {
+      // 测试替身/旧 fetch 实现可能只有 json()——保留兼容（生产 fetch 必有 arrayBuffer）
+      body = (await res.json()) as typeof body
     }
     const list = body.vulns ?? []
     return list.map(v => ({

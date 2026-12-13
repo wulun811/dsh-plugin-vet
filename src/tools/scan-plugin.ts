@@ -12,7 +12,7 @@ import { withUnknownDefaults } from '../domain/coverage.js'
 import { PACKAGE_NAME } from '../package-meta.js'
 import { isVetSelfPath } from '../pkg-root.js'
 import { withVetSelfIo } from '../guard/runtime-hooks.js'
-import { computePackageHash, checkBaseline, recordBaseline, saveBaseline, getBaseline } from '../guards/content-baseline.js'
+import { computePackageHash, checkBaseline, recordBaseline, saveBaseline, getBaseline, isRecordSuspected } from '../guards/content-baseline.js'
 import { isOfficialPackageName } from '../guards/official-catalog.js'
 import { annotateSelfScan, type SelfScanInfo } from '../report/self-scan.js'
 import { hashScanFiles, pinStateFor, loadSelfPins } from '../report/self-pin.js'
@@ -60,8 +60,14 @@ export interface TargetClass {
    * 未登记的 mismatch（疑似篡改）与目录外名字（冒充候选）不开启。
    * 注：自动扫描路径对已登记补丁**提前 return（不扫描）**——零产物噪音，比降噪更彻底；
    * 本工具面是 agent 显式审计请求，照常严格扫描，只是产物命中按官方家族降档。
+   * 0.5.38：first-seen 只开 artifacts 档（officialFoldScope='artifacts'）——自身哈希无注册表
+   * 背书，首见窗口里源码判定必须保持严格（round-16 决策 1）；match 且非 suspected 才全包折档，
+   * suspected（registry 已证伪）的 match 不享任何降噪（与 internal-plugin 同口径，旧实现在
+   * 本工具面缺这道检查、等于把已修的洞复活）。
    */
   officialFamily: boolean
+  /** 官方降噪范围：'artifacts' 仅产物折档（first-seen）；缺省 = 全包折档。 */
+  officialFoldScope?: 'full' | 'artifacts'
 }
 
 /**
@@ -72,10 +78,22 @@ export interface TargetClass {
 export function classifyTarget(packagePath: string, acknowledged?: AcknowledgedPackageHashes): TargetClass {
   return withVetSelfIo(() => {
     let pkg: Record<string, unknown>
+    let manifestText: string
     try {
-      pkg = JSON.parse(readFileSync(join(packagePath, 'package.json'), 'utf8')) as Record<string, unknown>
+      manifestText = readFileSync(join(packagePath, 'package.json'), 'utf8')
     } catch {
-      return { targetKind: 'generic', officialFamily: false } // 无 package.json：无插件形态证据，保守走通用审计
+      // 无 manifest 的普通目录（任意代码文件夹审计）→ generic（旧口径，是合法功能面）；
+      // 与「manifest 存在但坏掉」分开：后者走下面严格档——generic 对插件判定是宽松方向
+      //（R3 全降 info、R2 降 medium），坏清单包恰恰拿到最松判定，与加载面强制 plugin 相反。
+      return { targetKind: 'generic', officialFamily: false }
+    }
+    try {
+      pkg = JSON.parse(manifestText) as Record<string, unknown>
+    } catch {
+      return { targetKind: 'plugin', officialFamily: false }
+    }
+    if (pkg === null || typeof pkg !== 'object' || Array.isArray(pkg)) {
+      return { targetKind: 'plugin', officialFamily: false }
     }
     if (pkg.name === PACKAGE_NAME) {
       // vet 自身（信任锚工具包，process 为子进程实现）→ generic；同名冒名包 → 最严格 plugin
@@ -102,9 +120,20 @@ export function classifyTarget(packagePath: string, acknowledged?: AcknowledgedP
           console.error(`vet: baseline 保存失败（${pkg.name}@${version}）——后续加载将重复全量扫描`)
         }
         // 0.3.13：目录成员的首见享产物降噪（升级主场景）；目录外名字不享
-        return { targetKind: 'plugin', officialFamily: official }
+        // 0.5.38：只折产物（artifacts 档），源码维持严格——0.5.37 的全包折档把这条首见
+        // 窗口的唯一确定性信号也抹掉了；注释上文 round-16「首见不得降级」在产物面上让步，
+        // 源码面上不让。
+        return { targetKind: 'plugin', officialFamily: official, officialFoldScope: official ? 'artifacts' : undefined }
       }
-      if (result === 'match') return { targetKind: 'generic', officialFamily: official }  // 内容一致，信任
+      if (result === 'match') {
+        // 0.5.38：suspected 粘滞检查与 internal-plugin 同口径——registry 已坐实的
+        // 「本机字节 ≠ 官方 tarball」即便本地基线自证 match 也不得降噪；已登记补丁除外。
+        if (official && isRecordSuspected(pkg.name, version)) {
+          const ackList = acknowledged?.[`${pkg.name}@${version}`] ?? []
+          if (!ackList.includes(hash)) return { targetKind: 'plugin', officialFamily: false }
+        }
+        return { targetKind: 'generic', officialFamily: official }  // 内容一致，信任
+      }
       // mismatch：同名但内容变了 → targetKind 维持最严格 plugin（身份层不因声明放松）；
       // 0.3.13（用户决策「纳入降噪」）：hash 已在 acknowledged-package-hashes 登记 = 用户认领
       // 本机补丁 → 官方家族降噪照给（差异已声明，文件仍是官方源码的机器派生）；未登记不降噪。
@@ -203,15 +232,17 @@ export function buildRequest(args: ScanPluginArgs, acknowledged?: AcknowledgedPa
     // 找不到则 generic。detectTargetKind 内部已 vetSelfIo 直通。
     let targetKind: 'plugin' | 'generic' = 'generic'
     let officialFamily = false
+    let officialFoldScope: 'full' | 'artifacts' | undefined
     const pkgRoot = nearestPackageRoot(args.source)
     try {
       if (pkgRoot !== undefined) {
         const cls = classifyTarget(pkgRoot, acknowledged)
         targetKind = cls.targetKind
         officialFamily = cls.officialFamily
+        officialFoldScope = cls.officialFoldScope
       }
     } catch {
-      targetKind = 'generic'
+      targetKind = 'plugin'  // 0.5.38：分类异常按严格档（fail-safe 方向），不再静默 generic
     }
     return {
       pluginName: basename(args.source),
@@ -221,6 +252,7 @@ export function buildRequest(args: ScanPluginArgs, acknowledged?: AcknowledgedPa
         files: [args.source],
         targetKind,
         ...(officialFamily ? { officialFamily: true } : {}),
+        ...(officialFamily && officialFoldScope === 'artifacts' ? { officialFoldScope: 'artifacts' as const } : {}),
         ...(policy.rules !== undefined ? { rules: policy.rules } : {}),
       },
     }
@@ -261,6 +293,7 @@ function packageScanRequest(packagePath: string, acknowledged: AcknowledgedPacka
     ...(policy.surface?.configFiles !== undefined ? { configFiles: policy.surface.configFiles } : {}),
     targetKind: cls.targetKind,
     officialFamily: cls.officialFamily,
+    ...(cls.officialFoldScope !== undefined ? { officialFoldScope: cls.officialFoldScope } : {}),
     ...(policy.osv === true ? { osv: true } : {}),
     ...(policy.transitiveDeps === true ? { transitiveDeps: true } : {}),
     ...(policy.rules !== undefined ? { rules: policy.rules } : {}),

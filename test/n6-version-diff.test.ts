@@ -168,14 +168,26 @@ describe('n6 version diff (upgrade behavioral diff)', () => {
       expect(outcome.removed?.hosts).toEqual(['b.com'])
     })
 
-    it('同版本重录（重装同版）→ 不差分，刷新 recordedAt', () => {
+    it('同版本同内容重录（重装同版）→ 不差分，刷新 recordedAt', () => {
       const o1 = recordScan('@x/p', '1.0.0', manifest({ hosts: ['a.com'] }))
-      const o2 = recordScan('@x/p', '1.0.0', manifest({ hosts: ['a.com', 'b.com'] }))
+      const o2 = recordScan('@x/p', '1.0.0', manifest({ hosts: ['a.com'] }))
       expect(o1.alarm).toBeNull()
       expect(o2.alarm).toBeNull()
       expect(o2.from).toBeNull() // 同版不算升级
       const rec = loadCapabilities().records['@x/p@1.0.0']
-      expect(rec.capabilities.hosts).toEqual(['a.com', 'b.com'])
+      expect(rec.capabilities.hosts).toEqual(['a.com'])
+    })
+
+    it('0.5.38：同版本内容变异 → info 留痕且保留旧基线不覆盖', () => {
+      recordScan('@x/p', '1.0.0', manifest({ hosts: ['a.com'] }))
+      const o2 = recordScan('@x/p', '1.0.0', manifest({ hosts: ['a.com', 'b.com'] }))
+      expect(o2.alarm?.kind).toBe('upgrade-diff')
+      expect(o2.alarm?.severity).toBe('info')
+      expect(o2.from).toBe('1.0.0')
+      expect(o2.added?.hosts).toEqual(['b.com'])
+      // 旧基线保留（覆盖即污染差分基线；下次以旧清单为准）
+      const rec = loadCapabilities().records['@x/p@1.0.0']
+      expect(rec.capabilities.hosts).toEqual(['a.com'])
     })
 
     it('无版本/无清单 → no-op 不写盘', () => {

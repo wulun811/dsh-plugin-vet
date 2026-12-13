@@ -4,7 +4,8 @@
  * @module dsh-plugin-vet/scanner-ast
  */
 import ts from 'typescript'
-import type { Language } from './protocol.js'
+import { resolve } from 'node:path'
+import type { Language, RuleContext } from './protocol.js'
 
 export interface StringyValue {
   text: string
@@ -12,9 +13,19 @@ export interface StringyValue {
   exact: boolean
 }
 
+/** 0.5.38：bin 入口判定按绝对路径（cliFiles 由 engine 按包根解析存储）——旧实现拿
+ * sf.fileName（basename）比对，同名诱饵 bin 能降级他处载荷文件。两侧同口径归一化。 */
+export function isCliEntryFile(ctx: RuleContext): boolean {
+  return ctx.filePath !== undefined && ctx.cliFiles?.has(resolve(ctx.filePath).replace(/\\/g, '/')) === true
+}
+
 /** Parse one source string into a SourceFile with parent pointers (read-only). */
 export function parseSource(code: string, filename: string, language: Language): ts.SourceFile {
-  const scriptKind = language === 'ts' ? ts.ScriptKind.TS : ts.ScriptKind.JS
+  // 0.5.38：.tsx/.jsx 按 TSX 解析（JSX 语法在 JS/TS kind 下会解析失败、整文件静默丢规则面）；
+  // TSX 是 TS 的超集，.jsx 同样适用。文件名带扩展名（engine 传 basename），以它为准。
+  const scriptKind = /\.(tsx|jsx)$/i.test(filename)
+    ? ts.ScriptKind.TSX
+    : language === 'ts' ? ts.ScriptKind.TS : ts.ScriptKind.JS
   return ts.createSourceFile(filename, code, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKind)
 }
 

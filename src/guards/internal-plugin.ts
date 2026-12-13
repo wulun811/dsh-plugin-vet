@@ -704,8 +704,11 @@ export function installInternalPluginGuard(ctx: Context, config: VetConfig, stat
     // 首见入锚验证（M2）：目录内官方包 first-seen → report 模式异步对账 registry，字节一致
     // 即入锚——TOFU 窗口合上；离线/失败静默回退（Tier B info 地板兜噪）。mismatch 走下方既有
     // acknowledge/对账路径（已降黄）。
+    // 0.5.38：deny 模式也跑首见对账——旧口径「仅 report 异步对账」使 deny 下 suspected 永不
+    // 置位、伪造名靠自身基线 match 自证永远豁免。本函数纯异步后置（不阻塞加载决策），deny 下
+    // 同样只影响后续加载的粘滞疑标与本进程信任锚（字节与 registry 一致才入锚，无害）。
     if (inCatalog && official.kind === 'exempt' && official.reason === 'first-seen'
-      && config.mode !== 'deny' && official.hash !== undefined && official.version !== undefined && official.version !== 'unknown') {
+      && official.hash !== undefined && official.version !== undefined && official.version !== 'unknown') {
       void verifyFirstSeenOfficial(status, entryName, official.version, official.hash, config).catch(() => {
         // 对账异常静默（不影响加载主流程）
       })
@@ -722,7 +725,10 @@ export function installInternalPluginGuard(ctx: Context, config: VetConfig, stat
     // 是身份成立；suspected 正是身份**不成立**的证据，必须一票否决。
     const recordSuspected = inCatalog && installedVersion !== undefined && installedVersion !== 'unknown'
       && isRecordSuspected(entryName, installedVersion)
-    const officialDenyExempt = official.kind === 'exempt' && !recordSuspected
+    // 0.5.38：deny 豁免只给 match（基线已建立且未被 registry 证伪确认）——first-seen 的基线
+    // 是它自己的哈希（循环自证），旧口径 first-seen 即豁免 + 0.5.37 全包折档 = 伪造官方名包
+    // 首见 clean 直通 deny。first-seen 仍走扫描并受 deny 门槛约束（源码严格、产物折档）。
+    const officialDenyExempt = official.kind === 'exempt' && !recordSuspected && official.reason !== 'first-seen'
     // 官方家族（0.3.13）：官方目录成员 + 字节可信（first-seen/match）。两处共用同一判据——
     // 产物降噪位（request.officialFamily，见下方扫描请求）与扫描失败降噪（scan-fail 档位）。
     const officialTrustedFamily = inCatalog && official.kind === 'exempt' && !recordSuspected
@@ -992,13 +998,16 @@ export function installInternalPluginGuard(ctx: Context, config: VetConfig, stat
       // round-15 review（A#15 对齐）：unknown verdict 的 deny 判定——verdict 来自扫描器协议，
       // 若漂移/被替换产生未知字符串，RANK[verdict] undefined >= n 恒 false → deny 静默
       // 失效（fail-open）。与 tool-execute.ts A#15、gate.ts 同款纪律：不可判定 = 拦截。
-      // round-16 review（决策 1）：官方包（first-seen/match）豁免 deny 升级（官方信任锚
-      // 不因静态 verdict 拦截；扫描结果照常留档/差分/观测告警）。
+      // round-16 review（决策 1）：官方包豁免 deny 升级（官方信任锚不因静态 verdict 拦截；
+      // 扫描结果照常留档/差分/观测告警）。0.5.38 收窄：first-seen 不再豁免（见 officialDenyExempt）。
+      // 0.5.38：扫描覆盖缺口（R8 元 finding：文件过大/处理异常/预算耗尽跳过）同样 fail-closed——
+      // verdict 是对「已扫部分」算的，>8MB padding 文件即可让 deny 模式对整文件失明还照常放行。
+      const coverageGap = (res.report.findings ?? []).some(f => f.rule === 'R8')
       if (config.mode === 'deny' && !officialDenyExempt &&
-          (verdict === undefined || !(verdict in RANK) ? true : RANK[verdict] >= DENY_RANK[config.denyOn])) {
+          (coverageGap || verdict === undefined || !(verdict in RANK) ? true : RANK[verdict] >= DENY_RANK[config.denyOn])) {
         incrementBlocked()
         void fiber.dispose()
-        throw new Error(`vet: 拦截 ${entryName}（${verdict}）`)
+        throw new Error(`vet: 拦截 ${entryName}（${verdict}${coverageGap ? '，扫描覆盖不完整（含未审文件）' : ''}）`)
       }
     }
 
@@ -1032,6 +1041,8 @@ export function installInternalPluginGuard(ctx: Context, config: VetConfig, stat
       ...(config.scanSurface?.configFiles !== undefined ? { configFiles: config.scanSurface.configFiles } : {}),
       ...(config.osvCheck === true ? { osv: true } : {}),
       ...(officialTrustedFamily ? { officialFamily: true } : {}),
+      // 0.5.38：first-seen 只折产物（artifacts 档）；match 全包折档（与 scan-plugin 工具面同口径）
+      ...(officialTrustedFamily && official.reason === 'first-seen' ? { officialFoldScope: 'artifacts' as const } : {}),
       ...(config.rules !== undefined ? { rules: config.rules } : {}),
       targetKind: 'plugin',
     })
