@@ -87,10 +87,16 @@ jobs:
             exit 1
           fi
           npm stage publish --provenance --access public --ignore-scripts 2>&1 | tee /tmp/stage.log
+          # stage id 以公开 notice 输出（日志需登录，注解不需要）；格式不匹配则跳过
+          ID=$(grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' /tmp/stage.log | tail -1 || true)
+          if [ -n "$ID" ]; then
+            echo "::notice title=npm-stage-id::$ID"
+          fi
           {
             echo "### npm 暂存发布已提交"
             echo ""
             echo "tag: \`${GITHUB_REF_NAME}\`"
+            [ -n "$ID" ] && echo "" && echo "stage id: \`$ID\`"
             echo ""
             echo "在 npmjs.com 完成 2FA 批准；或本地执行 \`npm stage list\` → \`npm stage approve <id>\`。"
           } >> "$GITHUB_STEP_SUMMARY"
