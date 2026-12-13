@@ -22,8 +22,8 @@ function ofRule(fs: Finding[], rule: string): Finding[] {
 }
 
 describe('0.1.16 加固批次——scanner 规则补丁', () => {
-  it('ENGINE_VERSION 递增为 static-v37（缓存失效）', () => {
-    expect(ENGINE_VERSION).toBe('static-v37')
+  it('ENGINE_VERSION 递增为 static-v38（缓存失效）', () => {
+    expect(ENGINE_VERSION).toBe('static-v38')
   })
 
   describe('R2 间接/前缀 eval-Function', () => {
@@ -81,6 +81,37 @@ describe('0.1.16 加固批次——scanner 规则补丁', () => {
       const f = ofRule(rulesOf("process.on('SIGTERM', () => { globalThis.process.exit(0) })"), 'R3')
       const exit = f.find(x => x.message.includes('exit'))
       expect(exit?.severity).toBe('info')
+    })
+    it("issue #6：process.on('disconnect', () => process.exit(0)) → info（IPC 子进程优雅退出）", () => {
+      const f = ofRule(rulesOf("process.on('disconnect', () => process.exit(0))"), 'R3')
+      const exit = f.find(x => x.message.includes('process.exit'))
+      expect(exit?.severity).toBe('info')
+      expect(exit?.message).toContain('断开')
+    })
+    it("issue #6：process.once('disconnect', ...) 同样按优雅退出", () => {
+      const f = ofRule(rulesOf("process.once('disconnect', () => process.exit(1))"), 'R3')
+      const exit = f.find(x => x.message.includes('process.exit'))
+      expect(exit?.severity).toBe('info')
+    })
+    it('回归：任意回调（非终止/断开事件）内的 process.exit 仍 critical', () => {
+      const f = ofRule(rulesOf('setTimeout(() => process.exit(0))'), 'R3')
+      const exit = f.find(x => x.message.includes('process.exit'))
+      expect(exit?.severity).toBe('critical')
+    })
+    it('issue #6：注册了 disconnect 处理器的子进程文件里 process.send/disconnect → info', () => {
+      const code = "process.on('disconnect', () => process.exit(0))\nconst send = process.send.bind(process)\nif (process.connected) process.disconnect()\n"
+      const f = ofRule(rulesOf(code), 'R3')
+      const ipc = f.filter(x => /process\.(send|disconnect)/.test(x.message))
+      expect(ipc.length).toBeGreaterThanOrEqual(2)
+      expect(ipc.every(x => x.severity === 'info')).toBe(true)
+      expect(ipc.every(x => x.message.includes('子进程 IPC'))).toBe(true)
+    })
+    it('回归：没有 disconnect 注册时 process.send/disconnect 仍 high', () => {
+      const code = 'const send = process.send.bind(process)\nif (process.connected) process.disconnect()\n'
+      const f = ofRule(rulesOf(code), 'R3')
+      const ipc = f.filter(x => /process\.(send|disconnect)/.test(x.message))
+      expect(ipc.length).toBeGreaterThanOrEqual(2)
+      expect(ipc.every(x => x.severity === 'high')).toBe(true)
     })
     it('globalThis.process.env → info（只读能力触达面）', () => {
       const f = ofRule(rulesOf('globalThis.process.env'), 'R3')

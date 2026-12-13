@@ -23,7 +23,8 @@ export interface ScanRequest {
    * 缺省 false = 第三方语义（只给产物加类别标注，不动 severity/verdict）。身份核验仍由哈希
    * 基线 + registry 对账负责——本字段只做规则面降噪，不参与信任判定。 */
   officialFamily?: boolean
-  /** 官方降噪范围（0.5.38/static-v37，与 scanner-bin 同步）：'full'（缺省）= 全包折档；
+  /** 官方降噪范围（0.5.38/static-v37；0.5.40/static-v38 起与身份解耦：官方包 match 仍是 plugin，
+   * 信任只由本字段与 officialFamily 表达）：'full'（缺省）= 全包折档；
    * 'artifacts' = 只折产物文件（artifactKind 命中）的 critical/high，随包源码维持严格判定——
    * 宿主对 first-seen（只有自身哈希、尚无注册表背书）用此档：官方升级噪音仍消，但源码里的
    * 逃逸形态仍是唯一能在首见窗口暴露伪造官方名包的确定性信号（round-16 决策 1）。 */
@@ -169,8 +170,10 @@ export interface ScanReport {
    * `>=0.2 || workspace:^` 是 false，此前在第一组 true 时提前放行）。判定变化，旧缓存作废。
    * 0.5.29：R3 认 `process.kill(target, 0)` 为存活探测（info）——0 号信号不投递，此前与
    * SIGKILL 同判 high，DSH 的 plugin-manager / atomic-write / subprocess-local 都这么写。
+   * 0.5.40（issue #6）：R3 把 process.on/once('disconnect', ...) 与信号回调同判优雅退出；
+   * 注册了 disconnect 处理器的文件里 process.send/disconnect 降为子进程 IPC 能力面。
    * 判定变化，旧缓存作废。 */
-  engine: 'static-v37'
+  engine: 'static-v38'
   sourceCount: number
   findings: Finding[]
   staticScore: number
@@ -279,9 +282,10 @@ export interface ScanResponse {
  * （宿主对 first-seen 用此档，关上「伪造官方名首见即全包 clean」面）；② cliFiles 改包根相对
  * 绝对路径匹配（同 basename 的诱饵 bin 不再降级真实载荷）；③ .tsx/.jsx/.mts/.cts 进入扫描面；
  * ④ package.json 不可解析补 R12 high——判定变化，旧缓存作废。 */
-export const ENGINE_VERSION = 'static-v37' as const
+export const ENGINE_VERSION = 'static-v38' as const
 
-/** The rules of static-v37（相对 v36：officialFoldScope 支持 artifacts-only 折档；cliFiles 按绝对路径匹配；tsx/jsx/mts/cts 入扫描面；坏 package.json 补 R12 high。第三方包判定不变。
+/** The rules of static-v38（相对 v37：R3 认 IPC disconnect 回调里的优雅退出，并识别子进程 IPC 语境（disconnect 注册文件里的 process.send/disconnect 降 info）；官方包身份不再随 match 翻 generic（由 scan-plugin 侧身份判定变化配套）。第三方包判定不变。
+ * 前序 v37 相对 v36：officialFoldScope 支持 artifacts-only 折档；cliFiles 按绝对路径匹配；tsx/jsx/mts/cts 入扫描面；坏 package.json 补 R12 high。
  * 前序 v35（相对 v34：R3 解构成员改为单次遍历（199KB/8000 成员 42s→毫秒）；R9 的 alternation 两两比较按次数计入工作预算（40000 分支 14.4s→毫秒，超预算按不互斥保守报）。
  * 前序 v34（相对 v33：自报元数据不能自我降级——插件包的 bin/scripts 指向模块入口不再降级，入口可达的 test/ 文件不再降级（round-24）。
  * 前序 v33（相对 v32：R11 认 `require('fs').promises.<op>`；R12 认 exports 数组与顶层条件糖；R13 端点形状改线性判定、R14/R20 量词有界化（ReDoS）；预算跳过时逐个文件留 R8。

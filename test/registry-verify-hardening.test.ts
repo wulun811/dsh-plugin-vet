@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { hashPackTarball, verifyAgainstRegistry } from '../lib/guards/registry-verify.js'
+import { tarBin } from '../lib/guards/tar-bin.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -42,7 +43,7 @@ describe('registry-verify 加固（三轮审查）', () => {
       mkdirSync(join(stage, 'package'), { recursive: true })
       writeFileSync(join(stage, 'package', 'index.js'), 'module.exports = {}')
       writeFileSync(join(stage, 'package', 'package.json'), '{"name":"benign","version":"1.0.0"}')
-      await execFileAsync('tar', ['-czf', join(stage, 'b.tgz'), '-C', stage, 'package'])
+      await execFileAsync(tarBin(), ['-czf', join(stage, 'b.tgz'), '-C', stage, 'package'])
       const buf = await import('node:fs').then(fs => fs.readFileSync(join(stage, 'b.tgz')))
       const hash = await hashPackTarball(buf)
       expect(hash).not.toBeNull()
@@ -71,7 +72,7 @@ describe('registry-verify 加固（三轮审查）', () => {
       // Linux 文件名允许字面反斜杠：'..\\..\\pwned.txt' 原样入档。GNU tar -tzf 列出字面名，
       // 预检按 includes('\\') 拒绝；Windows bsdtar 提取时会把 \\ 转成路径分隔符越界。
       writeFileSync(join(payloadDir, '..\\..\\pwned.txt'), 'traversal')
-      await execFileAsync('tar', ['-czf', join(stage, 'evil.tgz'), '-C', payloadDir, '..\\..\\pwned.txt'])
+      await execFileAsync(tarBin(), ['-czf', join(stage, 'evil.tgz'), '-C', payloadDir, '..\\..\\pwned.txt'])
       const buf = await import('node:fs').then(fs => fs.readFileSync(join(stage, 'evil.tgz')))
       const hash = await hashPackTarball(buf)
       expect(hash).toBeNull()

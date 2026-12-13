@@ -72,7 +72,8 @@ export interface TargetClass {
 
 /**
  * 一次读盘完成 targetKind 与 officialFamily 判定（哈希只算一次）。
- * 语义与旧 detectTargetKind 完全一致（首见记录基线、match 降 generic、mismatch 严格）。
+ * 首见记录基线、match 开信任降噪、mismatch 严格；targetKind 不再随基线状态翻转
+ * （issue #6：官方包首见与 match 都按 plugin 判，信任只体现在 officialFamily/折档范围）。
  * acknowledged 缺省 = 无补丁声明（mismatch 一律不降噪，与旧行为一致）。
  */
 export function classifyTarget(packagePath: string, acknowledged?: AcknowledgedPackageHashes): TargetClass {
@@ -112,7 +113,7 @@ export function classifyTarget(packagePath: string, acknowledged?: AcknowledgedP
         // round-16 review（决策 1）：首见不得降级——自生哈希基线挡得住「改完再装」，
         // 挡不住伪造包名的首见即信（恶意 tarball 首装即记录自身字节为基线）。
         // 首见按最严格 plugin 判定全扫（结果如实呈现给 agent/用户），内容入基线；
-        // 后续同内容（match）才降级 generic 轻量判定。
+        // 后续同内容（match）仍是 plugin，只是开启官方家族降噪（issue #6）。
         recordBaseline(pkg.name, version, hash, store)
         if (!saveBaseline(store)) {
           // S10：基线落盘失败要可见（disk full/权限）——扫描照常，但记录失败
@@ -132,7 +133,11 @@ export function classifyTarget(packagePath: string, acknowledged?: AcknowledgedP
           const ackList = acknowledged?.[`${pkg.name}@${version}`] ?? []
           if (!ackList.includes(hash)) return { targetKind: 'plugin', officialFamily: false }
         }
-        return { targetKind: 'generic', officialFamily: official }  // 内容一致，信任
+        // issue #6（0.5.40）：身份不随基线状态翻转——首见是 plugin，match 后仍然是 plugin。
+        // 「字节可信」由 officialFamily/降噪档表达，不再顺手把 targetKind 改成 generic：
+        // 同一份字节在加载面（永远 plugin）与工具面（曾经 match→generic）给出两种判定，
+        // 用户无法判断哪次可信。官方包的信任降噪仍然生效（critical/high 折 info）。
+        return { targetKind: 'plugin', officialFamily: official }
       }
       // mismatch：同名但内容变了 → targetKind 维持最严格 plugin（身份层不因声明放松）；
       // 0.3.13（用户决策「纳入降噪」）：hash 已在 acknowledged-package-hashes 登记 = 用户认领

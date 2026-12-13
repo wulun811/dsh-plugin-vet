@@ -12,12 +12,14 @@ import { fmtTime } from '../utils/format.ts'
 import type { VetAlarmWire } from '../types.ts'
 import { zh } from '../i18n.ts'
 
-export function AlarmTimelinePanel({ pal, t, alarms, dismissed, dark, onDismiss, onRestore, onBack, onOpenPlugin }: {
+export function AlarmTimelinePanel({ pal, t, alarms, dismissed, dark, actionError, onDismiss, onRestore, onBack, onOpenPlugin }: {
   pal: ThemeTokens
   t: T
   alarms: VetAlarmWire[]
   dismissed: VetAlarmWire[]
   dark: boolean
+  /** 忽略/恢复失败时的可见提示（issue #6：不再静默）。 */
+  actionError?: string | null
   onDismiss: (id: string) => void
   onRestore: (id: string) => void
   onBack?: () => void
@@ -87,6 +89,11 @@ export function AlarmTimelinePanel({ pal, t, alarms, dismissed, dark, onDismiss,
   return (
     <div style={{ width: '100%', height: '100%' }}>
       <SubPanel tok={pal} title={t('timeline.title')} badge={alarms.length} onBack={onBack} backLabel={t('panel.back')} ariaLabel={t('alarmPanel.aria')}>
+        {actionError != null && (
+          <div role="alert" style={{ color: pal.rose, fontSize: 11, lineHeight: 1.5, padding: '2px 0 8px' }}>
+            {actionError}
+          </div>
+        )}
         {alarms.length === 0 ? (
           <div style={{ color: pal.faint, padding: '20px 0', textAlign: 'center' }}>{t('alarmPanel.empty')}</div>
         ) : (

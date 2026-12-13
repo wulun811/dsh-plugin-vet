@@ -3,6 +3,28 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [SemVer](https://semver.org/).
 
+## [0.5.40] - 2026-12-13
+
+### Fixed — issue #6: load-time vs `scan_plugin` verdict divergence; IPC worker exits
+
+Three fixes for the report against `@deepseek-ai/dsh-host-directory-picker-native`:
+
+- R3 no longer flags `process.exit` inside `process.on/once('disconnect', ...)` as critical.
+  `disconnect` only fires in an IPC child process, so the handler cannot kill the host. A file that
+  registers a disconnect handler is recognised as a child-worker entry: its `process.send` /
+  `process.disconnect` are capability-touch surfaces (`info`), not host-escape channels.
+- Official packages keep `targetKind: 'plugin'` after a baseline `match` (previously flipped to
+  `generic`). Trust is expressed by `officialFamily`/fold scope, not by changing identity — the load
+  path (always plugin) and the tool path now judge the same bytes under the same rules. First-seen
+  artifact-only folding is unchanged.
+- A failed dismiss/restore in the panel is no longer silent: non-2xx or `ok:false` shows the server
+  `note` / HTTP status in the alarm timeline.
+- Registry tarball verification (and its test fixtures) resolves Windows' built-in bsdtar on win32
+  instead of PATH `tar`. Git Bash's GNU tar treats `C:\...` arguments as a remote host, which made
+  every tar-based registry reconciliation fail when `tar` resolved to msys GNU tar.
+
+Engine `static-v38`.
+
 ## [0.5.39] - 2026-12-13
 
 ### Fixed — Windows shield panel CPU was a hard-coded 0

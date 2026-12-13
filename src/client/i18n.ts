@@ -402,6 +402,7 @@ export const zh: Record<string, string> = {
   'alarmPanel.copied': '已复制',
   'alarmPanel.expand': '展开详情',
   'alarmPanel.collapse': '收起',
+  'alarmPanel.actionFailed': '忽略/恢复未生效',
 
   // 0.1.20：防御统计
   'stats.title': '防御统计',
@@ -822,6 +823,7 @@ export const en: Record<string, string> = {
   'alarmPanel.copied': 'Copied',
   'alarmPanel.expand': 'Expand details',
   'alarmPanel.collapse': 'Collapse',
+  'alarmPanel.actionFailed': 'Dismiss/restore did not take effect',
 
   // 0.1.20: Defense statistics
   'stats.title': 'Defense Stats',

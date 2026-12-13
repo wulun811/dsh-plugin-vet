@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { computePackageHash } from './content-baseline.js'
+import { tarBin } from './tar-bin.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -108,7 +109,7 @@ export async function hashPackTarball(buf: Buffer, tarTimeoutMs = 30_000): Promi
     const MEMBER_COUNT_LIMIT = 100_000
     const REJECT_TAR_TYPES = new Set(['l', 'h', 'c', 'b', 'p'])
     // maxBuffer：100k 成员 × ~120B/行 ≈ 12MB（默认 1MB 会让大包清单在解包前就抛 maxBuffer）
-    const listed = await execFileAsync('tar', ['-tvzf', tgzPath], { timeout: tarTimeoutMs, maxBuffer: 32 * 1024 * 1024 })
+    const listed = await execFileAsync(tarBin(), ['-tvzf', tgzPath], { timeout: tarTimeoutMs, maxBuffer: 32 * 1024 * 1024 })
     let totalBytes = 0
     let memberCount = 0
     for (const raw of listed.stdout.split('\n')) {
@@ -135,7 +136,7 @@ export async function hashPackTarball(buf: Buffer, tarTimeoutMs = 30_000): Promi
     }
     // SEC-3：解包体积/成员数上限（累计超限直接拒绝——不进入解包步骤）
     if (memberCount > MEMBER_COUNT_LIMIT || totalBytes > TOTAL_UNPACKED_LIMIT) return null
-    await execFileAsync('tar', ['-xzf', tgzPath, '-C', dir], { timeout: tarTimeoutMs })
+    await execFileAsync(tarBin(), ['-xzf', tgzPath, '-C', dir], { timeout: tarTimeoutMs })
     // round-5 review（B-A4）：哈希预算取函数默认值（content-baseline 单点维护）
     const r = computePackageHash(join(dir, 'package'))
     return r?.hash ?? null

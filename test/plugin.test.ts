@@ -979,6 +979,22 @@ describe('目标身份分级（targetKind，§14.3 边界落地）', () => {
     }
   })
 
+  it('issue #6：IPC 子进程 worker（disconnect 收尾 + send/disconnect）在 plugin 口径 → clean', () => {
+    const dir = tmpPkg({
+      'package.json': JSON.stringify({ name: 'ipc-worker-plugin', dependencies: { '@deepseek-ai/cordis': '^4.0.1' }, main: 'index.js' }),
+      'index.js': "process.on('disconnect', () => process.exit(0))\nconst send = process.send.bind(process)\nif (process.connected) process.disconnect()\n",
+    })
+    try {
+      const { request } = buildRequest({ target: 'package', packagePath: dir })
+      expect(request.targetKind).toBe('plugin')
+      const res = scan(request)
+      expect(res.report!.verdict).toBe('clean')
+      expect(res.report!.findings.filter(f => f.rule === 'R3' && f.severity !== 'info')).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('vet 自豁免按 realpath 验证（round-7.1 P-3）：自身目录 → generic；冒名包（同名不同目录）→ 最严格 plugin', () => {
     // 真实 vet 实例：当前运行代码所在包根 → 信任锚豁免 generic
     const selfRoot = join(import.meta.dirname, '..')
@@ -1028,6 +1044,10 @@ describe('目标身份分级（targetKind，§14.3 边界落地）', () => {
       expect(first.request.officialFamily).toBe(true) // 首见：目录成员，享降噪
       const match = buildRequest({ target: 'package', packagePath: dir })
       expect(match.request.officialFamily).toBe(true) // 同字节 match：仍享
+      // issue #6（0.5.40）：身份不随基线状态翻转——首见与 match 都是 plugin；
+      // 「字节可信」只由 officialFamily 表达，不再把 targetKind 改写成 generic。
+      expect(first.request.targetKind).toBe('plugin')
+      expect(match.request.targetKind).toBe('plugin')
       // 本机改动字节 → mismatch：不享降噪（且 targetKind 退回严格 plugin）
       writeFileSync(join(dir, 'lib', 'index.js'), 'module.exports = () => process.kill(2, "SIGKILL")\n')
       const tampered = buildRequest({ target: 'package', packagePath: dir })

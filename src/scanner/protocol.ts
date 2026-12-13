@@ -110,11 +110,13 @@ export interface CapabilityManifest {
  * 0.5.37 起 static-v36：官方家族降噪不再看文件类别（src/*.ts 与子进程入口同样折 info）。
  * 0.5.38 起 static-v37：officialFoldScope='artifacts' 只折产物（first-seen 档）；cliFiles 按
  * 绝对路径匹配；.tsx/.jsx/.mts/.cts 入扫描面；坏 package.json 补 R12 high。
+ * 0.5.40 起 static-v38（issue #6）：R3 认 IPC disconnect 回调里的优雅退出与子进程 IPC 语境；
+ * 官方包身份不再随基线 match 翻成 generic。
  */
-export const CURRENT_ENGINE = 'static-v37' as const
+export const CURRENT_ENGINE = 'static-v38' as const
 
 export interface ScanReport {
-  /** 与 scanner-bin/protocol.ts 同步；0.3.3 起 static-v19，round-22 起 static-v20，0.3.8（C4 原生二进制感知）起 static-v21，0.3.9（审查修复批次）起 static-v22，0.3.10（R13 误报治理）起 static-v23，0.3.11（R3 dev/ops 脚本中间态）起 static-v24，0.3.12（R3 根级判定审查修正：相对包根平铺）起 static-v25，0.3.13（DSH 0.1.7-rc.1 同步：R12 数组 patch + 官方包产物降噪）起 static-v26；0.5.3（C2 盲区精确化：capabilities 增 esmNamedBuiltinModules，规则判定未改）起 static-v27；0.5.24（DSH 0.2.2 适配：R12 需求闸门 + 测试/CI 路径降级让位给声明入口）起 static-v28；0.5.25（需求闸门支持部分版本范围 >=0.2 / <0.3）起 static-v29；0.5.26（发布前自查：^1.2 caret 边界、engines.dsh 存在时不看 peer、非法范围形态补报）起 static-v30；0.5.27（x-range/`~>` 求值；OR 组整体失效）起 static-v31；0.5.29（R3 信号 0 存活探测降 info）起 static-v32；0.5.30（R11 fs.promises 链、R12 exports 形态、R13/R14/R20 去嵌套量词、跳过标记逐文件）起 static-v33；0.5.31（自报 bin/scripts 不得降级模块入口；入口可达的 test/ 不降级）起 static-v34；0.5.32（R3 解构遍历线性化；R9 分支比较计预算）起 static-v35；0.5.37（官方家族降噪覆盖随包源码与子进程入口）起 static-v36；0.5.38（officialFoldScope artifacts-only 折档；cliFiles 按绝对路径匹配；tsx/jsx/mts/cts 入扫描面；坏 package.json 补 R12 high）起 static-v37。 */
+  /** 与 scanner-bin/protocol.ts 同步；0.3.3 起 static-v19，round-22 起 static-v20，0.3.8（C4 原生二进制感知）起 static-v21，0.3.9（审查修复批次）起 static-v22，0.3.10（R13 误报治理）起 static-v23，0.3.11（R3 dev/ops 脚本中间态）起 static-v24，0.3.12（R3 根级判定审查修正：相对包根平铺）起 static-v25，0.3.13（DSH 0.1.7-rc.1 同步：R12 数组 patch + 官方包产物降噪）起 static-v26；0.5.3（C2 盲区精确化：capabilities 增 esmNamedBuiltinModules，规则判定未改）起 static-v27；0.5.24（DSH 0.2.2 适配：R12 需求闸门 + 测试/CI 路径降级让位给声明入口）起 static-v28；0.5.25（需求闸门支持部分版本范围 >=0.2 / <0.3）起 static-v29；0.5.26（发布前自查：^1.2 caret 边界、engines.dsh 存在时不看 peer、非法范围形态补报）起 static-v30；0.5.27（x-range/`~>` 求值；OR 组整体失效）起 static-v31；0.5.29（R3 信号 0 存活探测降 info）起 static-v32；0.5.30（R11 fs.promises 链、R12 exports 形态、R13/R14/R20 去嵌套量词、跳过标记逐文件）起 static-v33；0.5.31（自报 bin/scripts 不得降级模块入口；入口可达的 test/ 不降级）起 static-v34；0.5.32（R3 解构遍历线性化；R9 分支比较计预算）起 static-v35；0.5.37（官方家族降噪覆盖随包源码与子进程入口）起 static-v36；0.5.38（officialFoldScope artifacts-only 折档；cliFiles 按绝对路径匹配；tsx/jsx/mts/cts 入扫描面；坏 package.json 补 R12 high）起 static-v37；0.5.40（R3 IPC disconnect 优雅退出与子进程 IPC 语境；官方包 match 不翻 generic）起 static-v38。 */
   engine: typeof CURRENT_ENGINE
   sourceCount: number
   findings: Finding[]

@@ -3,11 +3,13 @@ import type { Finding, RuleContext, Severity } from '../protocol.js'
 import { walk, isShadowed, isShadowedForStringy, lineOf, isCliEntryFile } from '../ast.js'
 
 const CRITICAL_MEMBERS = new Set(['getBuiltinModule', 'mainModule', 'module', 'exit', 'reallyExit'])
-/** round-5（实测评估）：信号处理器内的 process.exit 是优雅退出（MCP server 等常驻插件
- * 在 SIGTERM/SIGINT 回调里关闭资源后退出是正常操作面），降级 info 不进 verdict；
- * 非信号上下文的裸 process.exit（条件分支、错误路径、任意位置）保持 critical。 */
-const SIGNAL_HANDLERS = new Set(['SIGTERM', 'SIGINT', 'SIGUSR1', 'SIGUSR2', 'SIGHUP', 'SIGQUIT', 'SIGABRT', 'SIGBREAK'])
-const SIGNAL_EVENTS = new Set(['on', 'once'])
+/** round-5（实测评估）/ issue #6：信号处理器与 IPC disconnect 处理器内的 process.exit 是
+ * 优雅退出（常驻插件在 SIGTERM/SIGINT 回调里收尾；子进程在父端断开后退出自己，避免孤儿
+ * 模态弹窗），降级 info 不进 verdict；其余上下文的裸 process.exit 保持 critical。
+ * `disconnect` 只在带 IPC 通道的子进程里触发——宿主内加载的插件永远收不到它，因此回调里的
+ * exit 不可能杀掉宿主。 */
+const GRACEFUL_EXIT_EVENTS = new Set(['SIGTERM', 'SIGINT', 'SIGUSR1', 'SIGUSR2', 'SIGHUP', 'SIGQUIT', 'SIGABRT', 'SIGBREAK', 'disconnect'])
+const HANDLER_REGISTRARS = new Set(['on', 'once'])
 /**
  * round-7.1（P-1/P-2）：纯只读/无副作用成员——能力触达面而非逃逸通道（读 cwd/env/pid
  * 从来不是逃逸，运行时插件代码本就跑在宿主进程里，这些数据天然可读）。plugin 模式也降
@@ -32,11 +34,12 @@ const SIDE_EFFECT_MEMBERS = new Set([
 ])
 
 /**
- * exit 调用是否位于 process.on/once('SIG*', handler) 的处理器回调内（含嵌套箭头/函数）。
- * 向上找最近的函数边界：若存在一个祖先调用是 process.on/once 且第一个参数是信号字符串，
- * 且该调用位于本函数边界之外（即本函数是被注册的 handler 本体）→ 是信号处理上下文。
+ * exit 调用是否位于 process.on/once('SIG*' | 'disconnect', handler) 的处理器回调内
+ * （含嵌套箭头/函数）。向上找最近的函数边界：若存在一个祖先调用是 process.on/once 且
+ * 第一个参数是终止/断开事件字符串，且该调用位于本函数边界之外（即本函数是被注册的
+ * handler 本体）→ 是优雅退出上下文。
  */
-function inSignalHandler(exitNode: ts.Node): boolean {
+function inGracefulExitHandler(exitNode: ts.Node): boolean {
   // exitNode 是 process 标识符：parent = process.exit（属性访问）或 global.process（属性访问），
   // 逐级上溯直到找到最近的调用表达式（round-9：global.process.exit 需跨两级属性访问）
   let exitCall = exitNode.parent
@@ -52,9 +55,9 @@ function inSignalHandler(exitNode: ts.Node): boolean {
     if (ts.isCallExpression(cur) && ts.isPropertyAccessExpression(cur.expression)) {
       const pa = cur.expression
       const evt = pa.name.text
-      if (SIGNAL_EVENTS.has(evt) && ts.isIdentifier(pa.expression) && pa.expression.text === 'process') {
+      if (HANDLER_REGISTRARS.has(evt) && ts.isIdentifier(pa.expression) && pa.expression.text === 'process') {
         const arg0 = cur.arguments[0]
-        if (arg0 !== undefined && (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) && SIGNAL_HANDLERS.has(arg0.text)) {
+        if (arg0 !== undefined && (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) && GRACEFUL_EXIT_EVENTS.has(arg0.text)) {
           return true
         }
       }
@@ -62,6 +65,30 @@ function inSignalHandler(exitNode: ts.Node): boolean {
     cur = cur.parent
   }
   return false
+}
+
+/**
+ * issue #6：本文件是否注册了 process.on/once('disconnect', ...)。
+ *
+ * `disconnect` 事件只在带 IPC 通道的子进程里触发；宿主进程里加载的模块永远收不到它。
+ * 因此在这种文件里，`process.send` / `process.disconnect` 是子进程与父进程的正常 IPC，
+ * 不是宿主逃逸面。给宿主插件伪造一行注册也换不到任何真实能力——`send`/`disconnect`
+ * 在宿主里本来就是 undefined，调用只会抛错。
+ */
+function registersDisconnectHandler(sf: ts.SourceFile): boolean {
+  let found = false
+  walk(sf, n => {
+    if (found || !ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression)) return
+    const pa = n.expression
+    if (!HANDLER_REGISTRARS.has(pa.name.text)) return
+    if (!ts.isIdentifier(pa.expression) || pa.expression.text !== 'process') return
+    if (isShadowed('process', pa.expression)) return
+    const arg0 = n.arguments[0]
+    if (arg0 !== undefined && (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) && arg0.text === 'disconnect') {
+      found = true
+    }
+  })
+  return found
 }
 
 /**
@@ -173,6 +200,7 @@ function destructuredProcessMembers(sf: ts.SourceFile): Map<string, string> {
 export function run(sf: ts.SourceFile, ctx: RuleContext): Finding[] {
   const found: Finding[] = []
   const cliEntryOf = (): boolean => isCliEntryFile(ctx)
+  const ipcChildFile = registersDisconnectHandler(sf)
   /** 形态降级（与主遍历同口径；抽取共用避免新形态漏降级）。
    * 0.3.9（审查修复）：appShape（仅声明 bin）不再对**全包所有文件**降级——元数据自证即可
    * 系统性压 verdict（恶意包声明任一 bin、把载荷命名成任意 js，R3 对全部逃逸链失明）；收窄
@@ -208,6 +236,12 @@ export function run(sf: ts.SourceFile, ctx: RuleContext): Finding[] {
     if (!isDevOpsScriptFile(ctx.filePath ?? sf.fileName, ctx.pkgRoot)) return { severity, message }
     return { severity: 'high', message: 'dev/ops 脚本语境（dev-script）：' + message }
   }
+  /** issue #6：子进程 IPC 侧成员。文件注册了 disconnect 处理器 → 它是子进程入口；
+   * `send`/`disconnect` 只作用于父进程通道，不是宿主逃逸面。 */
+  const ipcChildCap = (severity: Severity, message: string, member: string | undefined): { severity: Severity; message: string } => {
+    if (!ipcChildFile || severity !== 'high' || (member !== 'send' && member !== 'disconnect')) return { severity, message }
+    return { severity: 'info', message: '子进程 IPC（本文件注册了 disconnect 处理器，仅子进程生效）：' + message }
+  }
   /**
    * `process.kill(target, 0)` 是 POSIX 的**存活探测**，不投递任何信号（0 号信号没有处理器，
    * 只做「进程是否存在 + 我们能否向它发信号」的权限检查）。它和 READONLY_MEMBERS 里的
@@ -240,18 +274,19 @@ export function run(sf: ts.SourceFile, ctx: RuleContext): Finding[] {
     if (parent !== undefined && ts.isPropertyAccessExpression(parent) && parent.expression === n) {
       member = parent.name.text
       evidence = parent.getText(sf)
-      // round-5：process.on/once('SIG*', handler) 注册信号处理器是常驻插件正常操作面 → info
-      if (SIGNAL_EVENTS.has(member) && ts.isCallExpression(parent.parent)) {
+      // round-5/issue #6：process.on/once('SIG*' | 'disconnect', handler) 注册终止/断开
+      // 处理器是常驻插件与子进程的正常操作面 → info
+      if (HANDLER_REGISTRARS.has(member) && ts.isCallExpression(parent.parent)) {
         const arg0 = parent.parent.arguments[0]
-        if (arg0 !== undefined && (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) && SIGNAL_HANDLERS.has(arg0.text)) {
+        if (arg0 !== undefined && (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) && GRACEFUL_EXIT_EVENTS.has(arg0.text)) {
           severity = 'info'
-          message = 'process.' + member + ' 信号处理器注册（常驻插件正常操作面）'
+          message = 'process.' + member + ' 终止/断开处理器注册（常驻插件/子进程正常操作面）'
         }
       } else if (CRITICAL_MEMBERS.has(member)) {
-        // round-5：信号处理器回调内的 process.exit = 优雅退出 → info；其余上下文 critical
-        if (member === 'exit' && inSignalHandler(n)) {
+        // round-5/issue #6：终止/断开处理器回调内的 process.exit = 优雅退出 → info；其余上下文 critical
+        if (member === 'exit' && inGracefulExitHandler(n)) {
           severity = 'info'
-          message = '信号处理回调内的 process.exit（优雅退出，常驻插件正常操作面）'
+          message = '终止/断开处理回调内的 process.exit（优雅退出，常驻插件/子进程正常操作面）'
         } else {
           severity = 'critical'
           message = '直接访问 process.' + member + '（Node 能力逃逸通道）'
@@ -282,9 +317,9 @@ export function run(sf: ts.SourceFile, ctx: RuleContext): Finding[] {
         severity = 'info'
         message = '裸 process 引用（' + parent.expression.text + '.process，无成员访问）'
       } else if (CRITICAL_MEMBERS.has(member)) {
-        if (member === 'exit' && inSignalHandler(n)) {
+        if (member === 'exit' && inGracefulExitHandler(n)) {
           severity = 'info'
-          message = '信号处理回调内的 process.exit（优雅退出，常驻插件正常操作面）'
+          message = '终止/断开处理回调内的 process.exit（优雅退出，常驻插件/子进程正常操作面）'
         } else {
           severity = 'critical'
           message = '直接访问 ' + parent.expression.text + '.process.' + member + '（Node 能力逃逸通道）'
@@ -336,7 +371,8 @@ export function run(sf: ts.SourceFile, ctx: RuleContext): Finding[] {
       message = '能力触达面（' + why + '）：' + message
     }
 
-    const cap = devOpsCap(severity, message, member)
+    const dev = devOpsCap(severity, message, member)
+    const cap = ipcChildCap(dev.severity, dev.message, member)
     found.push({
       rule: 'R3',
       severity: cap.severity,
@@ -383,7 +419,8 @@ export function run(sf: ts.SourceFile, ctx: RuleContext): Finding[] {
     }
     if (severity === 'critical' && ctx.runtime === 'sandbox') severity = 'high'
     const d = degrade(severity, message)
-    const cap = devOpsCap(d.severity, d.message, member)
+    const dev = devOpsCap(d.severity, d.message, member)
+    const cap = ipcChildCap(dev.severity, dev.message, member)
     found.push({
       rule: 'R3',
       severity: cap.severity,
@@ -427,7 +464,8 @@ export function run(sf: ts.SourceFile, ctx: RuleContext): Finding[] {
         }
         if (severity === 'critical' && ctx.runtime === 'sandbox') severity = 'high'
         const d = degrade(severity, message)
-        const cap = devOpsCap(d.severity, d.message, member)
+        const dev = devOpsCap(d.severity, d.message, member)
+        const cap = ipcChildCap(dev.severity, dev.message, member)
         found.push({
           rule: 'R3',
           severity: cap.severity,

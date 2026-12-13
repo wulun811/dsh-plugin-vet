@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { hashPackTarball, verifyAgainstRegistry } from '../lib/guards/registry-verify.js'
+import { tarBin } from '../lib/guards/tar-bin.js'
 import { computePackageHash, refreshBaseline, setBaselineDirForTest } from '../lib/guards/content-baseline.js'
 import { setCapabilitiesDirForTest } from '../lib/guard/version-diff.js'
 import { setSummariesDirForTest } from '../lib/guard/scan-summaries.js'
@@ -59,7 +60,7 @@ async function makeTgz(): Promise<Buffer> {
     if (existsSync(src)) writeFileSync(join(pkgDir, f), readFileSync(src))
   }
   const out = join(stage, 'p.tgz')
-  await execFileAsync('tar', ['-czf', out, '-C', stage, 'package'])
+  await execFileAsync(tarBin(), ['-czf', out, '-C', stage, 'package'])
   const buf = readFileSync(out)
   rmSync(stage, { recursive: true, force: true })
   return buf

@@ -90,8 +90,10 @@ stdin/stdout are single-line JSON:
 // response
 { "ok": true, "report": { "engine", "sourceCount", "findings", "staticScore", "verdict", "capabilities" } }
 // capabilities (files mode, N1): { hosts[], fsPaths[], spawnCmds[], imports[], hasNetwork, hasExec, hasNativeBinary (0.3.8 C4) }
-// engine: 'static-v37' since 0.5.38（officialFoldScope artifacts-only 档；cliFiles 按绝对路径
-// 匹配；tsx/jsx/mts/cts 入扫描面；坏 package.json 补 R12 high）；前序 v36（0.5.37：官方全包折档）、
+// engine: 'static-v38' since 0.5.40（issue #6：R3 认 IPC disconnect 回调优雅退出与子进程
+// IPC 语境；官方包身份不随 match 翻 generic）；前序 v37（0.5.38：officialFoldScope artifacts-only
+// 档；cliFiles 按绝对路径匹配；tsx/jsx/mts/cts 入扫描面；坏 package.json 补 R12 high）、
+// v36（0.5.37：官方全包折档）、
 // v35（0.5.32：R3 解构线性化；R9 分支比较计预算）、v34（0.5.31：自报 bin 不得降级模块入口）、
 // v33（0.5.30：R11 promises 链、R12 exports 形态）、v32（0.5.29：R3 kill(pid,0) 存活探测降 info）、
 // v31（0.5.27，x-range `0.2.x` 与 `~>` 进入求值；OR 组里任一确证非法

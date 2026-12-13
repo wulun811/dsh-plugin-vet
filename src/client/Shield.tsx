@@ -121,6 +121,7 @@ export function Shield(props: { t?: T } & Record<string, unknown>): ReactNode {
   const [toggleMsg, setToggleMsg] = useState<string | null>(null)
   const [toggling, setToggling] = useState(false)
   const [tierMsg, setTierMsg] = useState<string | null>(null)
+  const [alarmMsg, setAlarmMsg] = useState<string | null>(null)
   const [tierSaving, setTierSaving] = useState(false)
   const [savingTier, setSavingTier] = useState<'standard' | 'hardened' | 'paranoid' | null>(null)
   /** 0.3.1：守卫/档位写入后服务端返回的即时防御等级——覆盖快照徽标
@@ -317,16 +318,30 @@ export function Shield(props: { t?: T } & Record<string, unknown>): ReactNode {
   }
 
   // 忽略/恢复：只改 vet 的内存聚合（不删记录、不碰插件），下一轮轮询即生效。
+  // issue #6：失败不能静默——4xx/5xx 或 ok:false 时把服务端 note / HTTP 状态显示出来。
   const postAlarmAction = async (url: string, id: string): Promise<void> => {
+    setAlarmMsg(null)
     try {
-      await fetch(url, {
+      const res = await fetch(url, {
         method: 'POST',
         headers: PANEL_WRITE_HEADERS,
         body: JSON.stringify({ id }),
       })
+      let body: { ok?: boolean; note?: string } = {}
+      try {
+        body = await res.json() as { ok?: boolean; note?: string }
+      } catch {
+        // 非 JSON 响应（代理/宿主错误页）：下面按状态码兜底
+      }
+      if (!res.ok || body.ok !== true) {
+        const note = typeof body.note === 'string' && body.note !== '' ? ' — ' + body.note : ''
+        setAlarmMsg(t('alarmPanel.actionFailed') + note + (!res.ok && note === '' ? ' — HTTP ' + res.status : ''))
+        return
+      }
       loadRef.current()
     } catch {
-      // 路由暂不可用：轮询会自动带回原状
+      // 路由暂不可用：轮询会自动带回原状，但这次点击要让用户看见失败
+      setAlarmMsg(t('alarmPanel.actionFailed'))
     }
   }
   const dismissAlarm = (id: string): void => { void postAlarmAction('/vet/dismiss', id) }
@@ -393,6 +408,7 @@ export function Shield(props: { t?: T } & Record<string, unknown>): ReactNode {
   // 「?」介绍面板：纯点击开合（原 400ms hover 弹出被用户反馈「经过就弹」不舒服，
   // 2026-08-27 改为与时间线/审计一致的点开/再点关；Esc 与主面板收起同样能关）。
   const toggleL2 = (kind: L2Kind): void => {
+    if (kind === 'timeline') setAlarmMsg(null)
     setL2(v => (v === kind ? null : kind))
   }
 
@@ -1099,6 +1115,7 @@ export function Shield(props: { t?: T } & Record<string, unknown>): ReactNode {
                 <div style={{ position: 'absolute', top: 0, bottom: 0, left: '100%', width: SUB_W, zIndex: 20 }}>
                   <AlarmTimelinePanel pal={tok} dark={dark} t={t}
                     alarms={alarms} dismissed={snap?.dismissed ?? []}
+                    actionError={alarmMsg}
                     onDismiss={dismissAlarm} onRestore={restoreAlarm}
                     onBack={() => setL2(null)} onOpenPlugin={name => setDetail({ name })} />
                 </div>

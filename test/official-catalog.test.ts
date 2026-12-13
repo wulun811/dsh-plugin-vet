@@ -9,6 +9,7 @@ import {
   setCatalogAutoRefresh, setOfficialCatalogDirForTest, officialCatalogPath,
 } from '../lib/guards/official-catalog.js'
 import { computePackageHash, setBaselineDirForTest, refreshBaseline } from '../lib/guards/content-baseline.js'
+import { tarBin } from '../lib/guards/tar-bin.js'
 import { setCapabilitiesDirForTest } from '../lib/guard/version-diff.js'
 import { setSummariesDirForTest } from '../lib/guard/scan-summaries.js'
 import { installInternalPluginGuard } from '../lib/guards/internal-plugin.js'
@@ -67,7 +68,7 @@ async function makeTgz(pkg: string): Promise<Buffer> {
     if (existsSync(src)) writeFileSync(join(pkgDir, f), readFileSync(src))
   }
   const out = join(stage, 'p.tgz')
-  await execFileAsync('tar', ['-czf', out, '-C', stage, 'package'])
+  await execFileAsync(tarBin(), ['-czf', out, '-C', stage, 'package'])
   const buf = readFileSync(out)
   rmSync(stage, { recursive: true, force: true })
   return buf
