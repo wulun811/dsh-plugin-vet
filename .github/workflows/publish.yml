@@ -8,8 +8,9 @@ name: Publish (npm staged)
 # 1. 只做 stage publish，绝不直接 npm publish；批准前任何人都装不到该版本。
 # 2. tag 必须等于 package.json 的 v<version>；当前版本的 pin 必须在 tag 前提交
 #    （check:self 会在 tag 门禁里拦下未钉扎/字节不符的树）。
-# 3. NPM_TOKEN 由仓库 secret 提供（granular token，需具备 publish 权限）；staged
-#    publish 本身不需要 2FA，2FA 后置到批准环节。
+# 3. 仓库 secret 提供 NPM_TOKEN（或名为 NPM 的 secret，工作流按 `secrets.NPM || secrets.NPM_TOKEN`
+#    取第一个非空值）；granular token 需具备 publish 权限。staged publish 本身不需要 2FA，
+#    2FA 后置到批准环节。
 #
 # --ignore-scripts 的原因：prepublishOnly 里含 check-pack-acceptance，它需要一台装有
 # 真实 DSH 宿主的机器（全新 profile 装包 → 启动 → 点面板）。GitHub runner 上没有 DSH，
@@ -80,10 +81,10 @@ jobs:
 
       - name: Stage on npm (maintainer approves with 2FA)
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM || secrets.NPM_TOKEN }}
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error title=npm-token-missing::NPM_TOKEN secret 为空或未配置"
+            echo "::error title=npm-token-missing::secrets.NPM / NPM_TOKEN 均为空或未配置"
             exit 1
           fi
           npm stage publish --provenance --access public --ignore-scripts 2>&1 | tee /tmp/stage.log
