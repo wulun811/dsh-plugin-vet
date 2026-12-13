@@ -2,8 +2,11 @@ name: CI
 
 # round-19：双 OS 矩阵（ubuntu + macOS）——T1 哨兵的 macOS 采样面（ps/lsof）与 darwin
 # 身份校验必须在真实 darwin 上跑一遍才算数；老版本 macOS 不承诺（Node 22 支持线以下）。
+# 2026-12-13：加入 windows-latest——win32 的路径分隔符、缓存目录模式位、symlink 权限等
+# 分支只有真实 Windows 才跑得到（0.5.38 的缓存 0700 校验就是 Windows 独有回归）。
 # 覆盖率阈值棘轮（85/80）在 ubuntu 上强制（阈值按 Linux 实测校准；mac 上 darwin 分支
-# 反而更满，无需二次校准）。自钉扎仅 tag 强制（dev-tree pin 刻意未重钉，发布时处理）。
+# 反而更满，无需二次校准）。自钉扎仅 tag 强制，且只在 ubuntu 上跑（pin 分平台，Windows
+# 发布物由本机钉扎，GitHub Windows 构建的字节不参与发布）。
 
 on:
   push:
@@ -16,9 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -59,6 +62,14 @@ jobs:
       - name: Tests (darwin real ps/lsof integration, no coverage; shadow strict)
         run: npx vitest run
         if: matrix.os == 'macos-latest'
+        env:
+          VET_DOMAIN_SHADOW_STRICT: '1'
+
+      # win32 分支（路径渲染、缓存目录、symlink 能力、Windows CPU 采样）必须在真实
+      # Windows 上跑；symlink 等用例自带能力探针，无权限时自行跳过。
+      - name: Tests (windows, no coverage; shadow strict)
+        run: npx vitest run
+        if: matrix.os == 'windows-latest'
         env:
           VET_DOMAIN_SHADOW_STRICT: '1'
 
